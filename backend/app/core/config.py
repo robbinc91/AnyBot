@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     sandbox_mode: str = "docker"  # "docker" | "mock"
     docker_host: str = ""
     sandbox_image: str = "anybot-sandbox:latest"
+    sandbox_workspaces_volume: str = "anybot_workspaces"
+    sandbox_tmpfs_size: str = "128m"
     sandbox_cpu_limit: float = Field(default=1.0, gt=0)
     sandbox_memory_mb: int = Field(default=512, ge=64, le=16384)
     sandbox_pids_limit: int = Field(default=128, ge=16, le=4096)

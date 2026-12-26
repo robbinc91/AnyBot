@@ -219,6 +219,7 @@ async def _handle_shell_exec(ctx: ToolContext, args: dict[str, Any]) -> ToolExec
     if not command.strip():
         return ToolExecutionOutput(status="error", output=None, error="command is required.")
     ws = sb.get_user_workspace(ctx.user_id, ctx.settings)
+    before_snap = sb.snapshot_workspace_files(ws)
     cpu_limit, memory_mb, timeout_seconds = await get_sandbox_limits(ctx.db, ctx.settings)
     res = await sb.run_shell_command(
         command,
@@ -226,6 +227,16 @@ async def _handle_shell_exec(ctx: ToolContext, args: dict[str, Any]) -> ToolExec
         cpu_limit=cpu_limit,
         memory_mb=memory_mb,
         timeout_seconds=timeout_seconds,
+        settings=ctx.settings,
+    )
+    created_file_ids = await sb.register_changed_workspace_files(
+        ctx.db,
+        workspace_root=ws,
+        before=before_snap,
+        user_id=ctx.user_id,
+        conversation_id=ctx.conversation_id,
+        message_id=ctx.message_id,
+        bot_id=ctx.bot_id,
         settings=ctx.settings,
     )
     max_bytes = ctx.settings.shell_output_truncate_bytes
@@ -250,8 +261,11 @@ async def _handle_shell_exec(ctx: ToolContext, args: dict[str, Any]) -> ToolExec
             settings=ctx.settings,
             mime_type="text/plain",
         )
-        await ctx.db.commit()
         output_file_id = str(rec.id)
+    if created_file_ids or truncated:
+        await ctx.db.commit()
+    if output_file_id is None and created_file_ids:
+        output_file_id = created_file_ids[0]
 
     payload = {
         "stdout": stdout_trunc,
@@ -261,6 +275,7 @@ async def _handle_shell_exec(ctx: ToolContext, args: dict[str, Any]) -> ToolExec
         "timed_out": res.timed_out,
         "truncated": truncated,
         "output_file_id": output_file_id,
+        "created_file_ids": created_file_ids,
     }
     status: Literal["done", "error"] = (
         "done" if res.exit_code == 0 and not res.timed_out else "error"
