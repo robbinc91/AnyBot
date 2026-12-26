@@ -1,50 +1,63 @@
-import { useEffect, useState } from 'react'
-
-type Health = {
-  status: string
-  db: string
-  redis: string
-  version: string
-}
+import { useEffect } from 'react'
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { applyTheme } from './lib/theme'
+import { useUiStore } from './stores/uiStore'
+import { AuthGate } from './features/auth/AuthGate'
+import { SetupPage } from './features/auth/SetupPage'
+import { LoginPage } from './features/auth/LoginPage'
+import { RegisterPage } from './features/auth/RegisterPage'
+import { ChangePasswordPage } from './features/auth/ChangePasswordPage'
+import { ChatPage } from './features/chat/ChatPage'
+import { BotsPage } from './features/bots/BotsPage'
+import { ProvidersPage } from './features/providers/ProvidersPage'
+import { AdminPage } from './features/admin/AdminPage'
+import { ProfilePage } from './features/profile/ProfilePage'
+import { ToastContainer } from './components/ui/Toast'
 
 export default function App() {
-  const [health, setHealth] = useState<Health | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const theme = useUiStore((s) => s.theme)
+  const setIsOnline = useUiStore((s) => s.setIsOnline)
 
+  // Keep DOM theme synced with preference and OS color-scheme changes
   useEffect(() => {
-    const controller = new AbortController()
-    fetch('/api/v1/health', { signal: controller.signal })
-      .then(async (res) => {
-        const body = (await res.json()) as Health
-        setHealth(body)
-      })
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return
-        setError('Backend unreachable')
-      })
-    return () => controller.abort()
-  }, [])
+    applyTheme(theme)
+    if (theme !== 'system' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => applyTheme('system')
+    mq.addEventListener?.('change', onChange)
+    return () => mq.removeEventListener?.('change', onChange)
+  }, [theme])
+
+  // Global online/offline connectivity listener (AC-6.4)
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true)
+    const onOffline = () => setIsOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [setIsOnline])
 
   return (
-    <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-50 p-6 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <h1 className="text-3xl font-semibold tracking-tight">AnyBot</h1>
-      <p className="text-sm text-slate-600 dark:text-slate-400">
-        Self-hosted AI assistant — PWA scaffold
-      </p>
-      <dl className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <dt className="font-medium">API</dt>
-        <dd>{error ?? (health ? health.status : 'checking…')}</dd>
-        {health && (
-          <>
-            <dt className="font-medium">Database</dt>
-            <dd>{health.db}</dd>
-            <dt className="font-medium">Redis</dt>
-            <dd>{health.redis}</dd>
-            <dt className="font-medium">Version</dt>
-            <dd>{health.version}</dd>
-          </>
-        )}
-      </dl>
-    </main>
+    <>
+      <AuthGate>
+        <Routes>
+          <Route path="/setup" element={<SetupPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/change-password" element={<ChangePasswordPage />} />
+          <Route path="/" element={<ChatPage />} />
+          <Route path="/c/:conversationId" element={<ChatPage />} />
+          <Route path="/bots" element={<BotsPage />} />
+          <Route path="/providers" element={<ProvidersPage />} />
+          <Route path="/admin" element={<AdminPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </AuthGate>
+      <ToastContainer />
+    </>
   )
 }
