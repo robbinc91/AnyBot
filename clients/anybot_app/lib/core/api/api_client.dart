@@ -6,6 +6,19 @@ import '../storage/secure_token_store.dart';
 import '../utils/url_utils.dart';
 import 'endpoints.dart';
 
+/// Key set on RequestOptions.extra when a 401 could not be refreshed because
+/// POST /auth/refresh failed transiently (network/timeout/5xx). Tokens are
+/// preserved in that case, so callers must not treat the 401 as a logout.
+const String refreshTransientErrorKey = '_refreshTransientError';
+
+/// True when [options] targets an Admin endpoint (/api/v1/admin...).
+bool _isAdminPath(RequestOptions options) {
+  if (options.path.startsWith(ApiEndpoints.adminPrefix)) return true;
+  // Defensive: absolute URLs placed in path.
+  final uriPath = Uri.tryParse(options.path)?.path ?? options.path;
+  return uriPath.startsWith(ApiEndpoints.adminPrefix);
+}
+
 enum _RefreshOutcome { refreshed, revoked, transientError }
 
 class _RefreshResult {
@@ -73,7 +86,7 @@ class AuthInterceptor extends Interceptor {
     }
 
     // Mid-session admin demotion signal (§15.4 #21).
-    if (statusCode == 403 && options.path.startsWith(ApiEndpoints.adminPrefix)) {
+    if (statusCode == 403 && _isAdminPath(options)) {
       onAdminForbidden?.call();
       handler.next(err);
       return;
@@ -107,6 +120,12 @@ class AuthInterceptor extends Interceptor {
         handler.resolve(response);
         return;
       } on DioException catch (retryErr) {
+        // Mid-session admin demotion on the replayed request (§15.4 #21):
+        // replayDio has no interceptors, so check the 403 here too.
+        if (retryErr.response?.statusCode == 403 &&
+            _isAdminPath(retryErr.requestOptions)) {
+          onAdminForbidden?.call();
+        }
         handler.next(retryErr);
         return;
       }
@@ -114,6 +133,10 @@ class AuthInterceptor extends Interceptor {
 
     if (result.outcome == _RefreshOutcome.transientError) {
       onNetworkError?.call();
+      // Tag the original 401 so callers (bootstrap) know the session was NOT
+      // revoked: refresh failed transiently and tokens were preserved
+      // (§15.4 #6, BUG-M3-01).
+      err.requestOptions.extra[refreshTransientErrorKey] = true;
     }
 
     handler.next(err);

@@ -73,15 +73,30 @@ class BotsRepository {
     double? temperature,
     EnabledToolsModel? enabledTools,
     String? executionPolicy,
+    bool clearDescription = false,
+    bool clearProviderId = false,
+    bool clearModelId = false,
   }) async {
     try {
+      // Partial PATCH: only send fields that were explicitly provided. Omitted
+      // nullable fields must NOT be sent as null, or the backend clears them
+      // (BUG-M3-03). Use the clear* flags to explicitly reset a field to null.
       final data = <String, dynamic>{
         'name': ?name,
-        'description': description,
+        if (description != null)
+          'description': description
+        else if (clearDescription)
+          'description': null,
         'avatar_icon': ?avatarIcon,
         'system_prompt': ?systemPrompt,
-        'provider_id': providerId,
-        'model_id': modelId,
+        if (providerId != null)
+          'provider_id': providerId
+        else if (clearProviderId)
+          'provider_id': null,
+        if (modelId != null)
+          'model_id': modelId
+        else if (clearModelId)
+          'model_id': null,
         'temperature': ?temperature,
         if (enabledTools != null)
           'enabled_tools': {

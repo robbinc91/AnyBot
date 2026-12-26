@@ -166,7 +166,18 @@ class AuthController extends Notifier<AuthSessionState> {
           user: user,
         );
       } on ApiException catch (e) {
-        if (e.isUnauthorized) {
+        if (e.isUnauthorized && e.isTransientRefreshError) {
+          // Refresh failed transiently (network/timeout/5xx): tokens are kept
+          // (§15.4 #6). Surface the reconnect/offline state instead of /login.
+          ref.read(connectivityStateProvider.notifier).markOffline();
+          state = AuthSessionState(
+            phase: AuthPhase.noServer,
+            previousServerUrl: savedUrl,
+            setupStatus: setupStatus,
+            bootError:
+                'Could not reach the server to restore your session. Your sign-in is saved. Retry when the server is reachable.',
+          );
+        } else if (e.isUnauthorized) {
           await tokenStore.clearTokens();
           state = AuthSessionState(
             phase: AuthPhase.unauthenticated,
