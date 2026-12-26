@@ -91,6 +91,10 @@ class Settings(BaseSettings):
     mcp_timeout_seconds: float = Field(default=20.0, gt=0)
     mcp_allow_private_urls: bool = False
 
+    # Milestone 4: Multi-bot collaboration & delegation
+    delegation_max_depth: int = Field(default=3, ge=1, le=20)
+    delegation_timeout_seconds: float = Field(default=120.0, gt=0, le=600)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

@@ -18,6 +18,8 @@ class ToolApprovalOut(BaseModel):
     message_id: uuid.UUID
     tool_call_id: str
     tool_name: str
+    bot_id: uuid.UUID | None = None
+    bot_name: str | None = None
     arguments: dict[str, Any]
     status: ApprovalStatus
     expires_at: datetime

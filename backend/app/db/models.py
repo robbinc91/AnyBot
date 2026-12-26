@@ -15,6 +15,7 @@ from sqlalchemy import (
     Index,
     Integer,
     LargeBinary,
+    String,
     Text,
     UniqueConstraint,
     Uuid,
@@ -31,6 +32,8 @@ DEFAULT_ENABLED_TOOLS: dict[str, Any] = {
     "shell": False,
     "web_search": False,
     "mcp_server_ids": [],
+    "delegation": False,
+    "delegation_allowed_bot_ids": [],
 }
 
 PROVIDER_TYPES = ("openai", "anthropic", "xai", "ollama", "openai-compatible")
@@ -48,6 +51,9 @@ ROUTINE_DELIVERIES = ("existing", "dedicated")
 ROUTINE_RUN_TRIGGERS = ("schedule", "manual")
 ROUTINE_RUN_STATUSES = ("running", "success", "failed", "skipped")
 MCP_TRANSPORTS = ("streamable-http", "sse", "stdio")
+DELEGATION_MODES = ("sync", "async")
+DELEGATION_STATUSES = ("queued", "running", "completed", "failed", "timed_out", "cancelled")
+ROOM_ROUTING_MODES = ("round_robin", "coordinator")
 
 
 def _default_enabled_tools() -> dict[str, Any]:
@@ -56,6 +62,8 @@ def _default_enabled_tools() -> dict[str, Any]:
         "shell": False,
         "web_search": False,
         "mcp_server_ids": [],
+        "delegation": False,
+        "delegation_allowed_bot_ids": [],
     }
 
 
@@ -225,7 +233,8 @@ class Bot(Base, TimestampMixin):
         nullable=False,
         default=_default_enabled_tools,
         server_default=literal_column(
-            """'{"memory": false, "shell": false, "web_search": false, "mcp_server_ids": []}'"""
+            """'{"memory": false, "shell": false, "web_search": false, "mcp_server_ids": [], """
+            """"delegation": false, "delegation_allowed_bot_ids": []}'"""
         ),
     )
     execution_policy: Mapped[str] = mapped_column(
@@ -242,6 +251,14 @@ class Bot(Base, TimestampMixin):
 class Conversation(Base, TimestampMixin):
     __tablename__ = "conversations"
     __table_args__ = (
+        CheckConstraint(
+            "routing_mode IN ('round_robin', 'coordinator')",
+            name="valid_routing_mode",
+        ),
+        CheckConstraint(
+            "max_bot_turns >= 1 AND max_bot_turns <= 10",
+            name="valid_max_bot_turns",
+        ),
         Index("ix_conversations_user_id", "user_id"),
         Index("ix_conversations_user_updated_at", "user_id", "updated_at"),
         Index("ix_conversations_user_last_message_at", "user_id", "last_message_at"),
@@ -280,6 +297,18 @@ class Conversation(Base, TimestampMixin):
     )
     kind: Mapped[str] = mapped_column(
         Text, nullable=False, default="chat", server_default=text("'chat'")
+    )
+    room_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    routing_mode: Mapped[str] = mapped_column(
+        Text, nullable=False, default="round_robin", server_default=text("'round_robin'")
+    )
+    coordinator_bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    max_bot_turns: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=5, server_default=text("5")
     )
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -335,6 +364,51 @@ class Message(Base, TimestampMixin):
     usage: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sender_bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    sender_bot_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+
+class ConversationParticipant(Base):
+    __tablename__ = "conversation_participants"
+    __table_args__ = (
+        UniqueConstraint(
+            "conversation_id",
+            "bot_id",
+            name="uq_conversation_participants_conv_bot",
+        ),
+        Index("ix_conversation_participants_conversation_id", "conversation_id"),
+        Index("ix_conversation_participants_bot_id", "bot_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    position: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
 
 
 class FileRecord(Base):
@@ -490,6 +564,12 @@ class ToolApproval(Base):
     )
     tool_call_id: Mapped[str] = mapped_column(Text, nullable=False)
     tool_name: Mapped[str] = mapped_column(Text, nullable=False)
+    bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    bot_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     arguments: Mapped[dict[str, Any]] = mapped_column(
         JSONType,
         nullable=False,
@@ -677,3 +757,72 @@ class MCPServer(Base, TimestampMixin):
     )
     tools_cached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class BotDelegation(Base):
+    __tablename__ = "bot_delegations"
+    __table_args__ = (
+        CheckConstraint("depth >= 1", name="valid_depth"),
+        CheckConstraint("mode IN ('sync', 'async')", name="valid_mode"),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'timed_out', 'cancelled')",
+            name="valid_status",
+        ),
+        Index("ix_bot_delegations_user_id", "user_id"),
+        Index("ix_bot_delegations_parent_conversation_id", "parent_conversation_id"),
+        Index("ix_bot_delegations_user_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    parent_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    parent_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    caller_bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    target_bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    target_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    depth: Mapped[int] = mapped_column(Integer, nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False)
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="running", server_default=text("'running'")
+    )
+    response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

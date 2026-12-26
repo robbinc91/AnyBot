@@ -1,5 +1,6 @@
 """Agent tool registry, JSON schemas, and execution dispatch (§10.1, §14)."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -14,7 +15,7 @@ from app.services.settings import get_sandbox_limits
 from app.services.web_tools import run_web_fetch, run_web_search
 
 ToolRisk = Literal["read", "write", "exec", "network"]
-ToolCategory = Literal["memory", "shell", "web_search", "routine", "mcp"]
+ToolCategory = Literal["memory", "shell", "web_search", "routine", "mcp", "delegation"]
 
 
 @dataclass
@@ -27,6 +28,14 @@ class ToolContext:
     message_id: uuid.UUID
     # M2-BE-2 readiness (§14 ruling #2): headless routines fast-deny approval-required tools.
     headless_routine: bool = False
+    # M4: delegation execution state & parent stream hook for live approval surfacing.
+    headless_delegation: bool = False
+    delegation_chain: tuple[uuid.UUID, ...] = ()
+    delegation_depth: int = 0
+    parent_stream: Any = None
+    approval_conversation_id: uuid.UUID | None = None
+    approval_message_id: uuid.UUID | None = None
+    cancel_event: asyncio.Event | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -715,6 +724,76 @@ BUILTIN_TOOLS: dict[str, ToolSpec] = {
 }
 
 
+# ---- Multi-bot delegation tools (M4, AC-13.1..AC-13.5) ----------------------
+
+
+async def _handle_list_collaborator_bots(
+    ctx: ToolContext, _args: dict[str, Any]
+) -> ToolExecutionOutput:
+    from app.services.delegation import list_collaborator_bots_for_tool
+
+    return await list_collaborator_bots_for_tool(ctx)
+
+
+async def _handle_delegate_to_bot(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    from app.services.delegation import run_delegate_to_bot_tool
+
+    return await run_delegate_to_bot_tool(ctx, args)
+
+
+BUILTIN_TOOLS["list_collaborator_bots"] = ToolSpec(
+    name="list_collaborator_bots",
+    description=(
+        "List other bots owned by the same user that this bot is allowed to message or "
+        "delegate tasks to."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {},
+        "additionalProperties": False,
+    },
+    risk="read",
+    category="delegation",
+    handler=_handle_list_collaborator_bots,
+)
+
+BUILTIN_TOOLS["delegate_to_bot"] = ToolSpec(
+    name="delegate_to_bot",
+    description=(
+        "Delegate a task or send a message to another allowed bot owned by the same user. "
+        "Use mode='sync' (default) to wait for the target bot's reply, or mode='async' to "
+        "queue a background handoff into the target bot's conversation."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "target_bot": {
+                "type": "string",
+                "description": "Target bot UUID or exact name (case-insensitive).",
+            },
+            "task": {
+                "type": "string",
+                "description": "Clear instructions or question for the target bot.",
+            },
+            "context": {
+                "type": "string",
+                "description": "Optional additional context to pass to the target bot.",
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["sync", "async"],
+                "description": "Execution mode: 'sync' waits for reply, 'async' queues handoff.",
+            },
+        },
+        "required": ["target_bot", "task"],
+        "additionalProperties": False,
+    },
+    risk="read",
+    category="delegation",
+    handler=_handle_delegate_to_bot,
+)
+
+
 def get_enabled_tools_for_bot(enabled_tools: dict[str, Any] | None) -> list[ToolSpec]:
     """Return built-in ToolSpecs enabled by the bot's enabled_tools config."""
     cfg = enabled_tools or {}
@@ -725,6 +804,8 @@ def get_enabled_tools_for_bot(enabled_tools: dict[str, Any] | None) -> list[Tool
         elif spec.category == "shell" and cfg.get("shell"):
             specs.append(spec)
         elif spec.category == "web_search" and cfg.get("web_search"):
+            specs.append(spec)
+        elif spec.category == "delegation" and cfg.get("delegation"):
             specs.append(spec)
         elif spec.category == "routine":
             specs.append(spec)

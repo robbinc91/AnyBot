@@ -14,6 +14,7 @@ from app.schemas.conversations import (
     ConversationCreateRequest,
     ConversationOut,
     ConversationUpdateRequest,
+    DelegationOut,
     MessageOut,
     SendMessageRequest,
     StopGenerationOut,
@@ -42,6 +43,7 @@ async def list_conversations_endpoint(
     bot_id: uuid.UUID | None = Query(default=None),  # noqa: B008
     q: str | None = Query(default=None, max_length=200),
     archived: bool | None = Query(default=None),
+    kind: str | None = Query(default=None, max_length=24),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),  # noqa: B008
@@ -53,6 +55,7 @@ async def list_conversations_endpoint(
         bot_id=bot_id,
         q=q,
         archived=archived,
+        kind=kind,
         limit=limit,
         offset=offset,
     )
@@ -186,4 +189,17 @@ async def reconnect_stream_endpoint(
         event_stream,
         media_type="text/event-stream",
         headers=SSE_HEADERS,
+    )
+
+
+@router.get("/{conversation_id}/delegations", response_model=list[DelegationOut])
+async def list_conversation_delegations_endpoint(
+    conversation_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> list[DelegationOut]:
+    from app.services.delegation import list_delegations_for_conversation
+
+    return await list_delegations_for_conversation(
+        db, conversation_id=conversation_id, user=current_user
     )
