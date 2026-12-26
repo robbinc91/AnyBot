@@ -1,6 +1,8 @@
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api/api_error.dart';
 import '../../../core/share/pending_share.dart';
@@ -21,24 +23,97 @@ class ComposerWidget extends ConsumerStatefulWidget {
   final VoidCallback onStop;
 
   @override
-  ConsumerState<ComposerWidget> createState() => _ComposerWidgetState();
+  ConsumerState<ComposerWidget> createState() => ComposerWidgetState();
 }
 
-class _ComposerWidgetState extends ConsumerState<ComposerWidget> {
+class ComposerWidgetState extends ConsumerState<ComposerWidget> {
   final _textCtrl = TextEditingController();
+  late final FocusNode _focusNode;
   final List<FileRecordModel> _attachments = [];
   bool _uploading = false;
 
   @override
   void initState() {
     super.initState();
+    _focusNode = FocusNode(onKeyEvent: _handleKeyEvent);
     Future.microtask(_consumePendingShareIfAny);
   }
 
   @override
   void dispose() {
+    _focusNode.dispose();
     _textCtrl.dispose();
     super.dispose();
+  }
+
+  /// Desktop keyboard shortcut inside composer (AC-12.13):
+  /// - Enter sends message (on >=840dp desktop layout)
+  /// - Shift+Enter inserts a newline
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final isEnter = event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) return KeyEventResult.ignored;
+
+    final isWide = mounted && MediaQuery.sizeOf(context).width >= 840;
+    if (!isWide) return KeyEventResult.ignored;
+
+    final isShift = HardwareKeyboard.instance.isShiftPressed;
+    if (isShift) {
+      return KeyEventResult.ignored; // Insert newline natively.
+    }
+
+    if (!widget.isStreaming && !_uploading) {
+      _handleSend();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// Uploads files dropped onto the chat pane via desktop_drop (AC-12.13).
+  Future<void> uploadDroppedFiles(List<DropItem> items) async {
+    if (items.isEmpty) return;
+    setState(() => _uploading = true);
+    final repo = ref.read(chatRepositoryProvider);
+    final chat = ref.read(chatControllerProvider);
+    try {
+      for (final item in items) {
+        FileRecordModel record;
+        if (item.path.isNotEmpty) {
+          record = await repo.uploadFilePath(
+            path: item.path,
+            fileName: item.name,
+            conversationId: chat.selectedConversationId,
+            botId: chat.activeBot?.id,
+          );
+        } else {
+          final bytes = await item.readAsBytes();
+          record = await repo.uploadFileBytes(
+            bytes: bytes,
+            fileName: item.name,
+            conversationId: chat.selectedConversationId,
+            botId: chat.activeBot?.id,
+          );
+        }
+        if (mounted) {
+          setState(() => _attachments.add(record));
+        }
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Drop upload failed: ${e.message}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not upload dropped file: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
   }
 
   Future<void> _consumePendingShareIfAny() async {
@@ -187,6 +262,7 @@ class _ComposerWidgetState extends ConsumerState<ComposerWidget> {
     });
 
     final scheme = Theme.of(context).colorScheme;
+    final isWide = MediaQuery.sizeOf(context).width >= 840;
 
     return SafeArea(
       top: false,
@@ -220,7 +296,9 @@ class _ComposerWidgetState extends ConsumerState<ComposerWidget> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         onDeleted: () {
-                          setState(() => _attachments.removeWhere((x) => x.id == f.id));
+                          setState(
+                            () => _attachments.removeWhere((x) => x.id == f.id),
+                          );
                         },
                       ),
                     ),
@@ -249,11 +327,14 @@ class _ComposerWidgetState extends ConsumerState<ComposerWidget> {
                   child: TextField(
                     key: const Key('composer_text_field'),
                     controller: _textCtrl,
+                    focusNode: _focusNode,
                     minLines: 1,
                     maxLines: 5,
                     textInputAction: TextInputAction.newline,
-                    decoration: const InputDecoration(
-                      hintText: 'Message AnyBot...',
+                    decoration: InputDecoration(
+                      hintText: isWide
+                          ? 'Message AnyBot... (Enter send, Shift+Enter newline)'
+                          : 'Message AnyBot...',
                       isDense: true,
                     ),
                   ),
@@ -262,7 +343,7 @@ class _ComposerWidgetState extends ConsumerState<ComposerWidget> {
                 if (widget.isStreaming)
                   IconButton.filled(
                     key: const Key('stop_generation_button'),
-                    tooltip: 'Stop generating',
+                    tooltip: 'Stop generating (Esc)',
                     onPressed: widget.onStop,
                     style: IconButton.styleFrom(
                       backgroundColor: scheme.error,

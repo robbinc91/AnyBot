@@ -265,8 +265,16 @@ class AuthController extends Notifier<AuthSessionState> {
 
   Future<void> handleAdminForbidden() async {
     if (state.phase != AuthPhase.authenticated) return;
-    await refreshMe();
+    UserModel? refreshed;
+    try {
+      refreshed = await ref.read(authRepositoryProvider).getMe();
+    } catch (_) {
+      // Server explicitly returned 403 on /api/v1/admin/* — demote locally
+      // so the router redirects away from /admin cleanly (§15.4 #21).
+      refreshed = state.user?.copyWith(role: 'user');
+    }
     state = state.copyWith(
+      user: refreshed ?? state.user?.copyWith(role: 'user'),
       adminNotice: 'You no longer have administrator access.',
     );
   }

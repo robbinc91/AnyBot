@@ -1,13 +1,18 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../../features/admin/admin_screen.dart';
 import '../../features/auth/change_password_screen.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/auth/register_screen.dart';
 import '../../features/auth/setup_admin_screen.dart';
+import '../../features/bots/bots_screen.dart';
 import '../../features/chat/chat_screen.dart';
-import '../../features/placeholders/feature_stub_screen.dart';
+import '../../features/mcp/mcp_screen.dart';
+import '../../features/memories/memories_screen.dart';
+import '../../features/providers/providers_screen.dart';
+import '../../features/routines/routines_screen.dart';
 import '../../features/server_setup/server_setup_screen.dart';
 import '../../features/settings/settings_screen.dart';
 import '../auth/auth_state.dart';
@@ -95,7 +100,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/chat',
-        builder: (_, _) => const ChatScreen(),
+        builder: (_, state) => ChatScreen(
+          initialConversationId: state.uri.queryParameters['conversationId'],
+        ),
       ),
       GoRoute(
         path: '/settings',
@@ -105,54 +112,29 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/settings/change-password',
         builder: (_, _) => const ChangePasswordScreen(forced: false),
       ),
-      // M3-FE-2 management routes
       GoRoute(
         path: '/bots',
-        builder: (_, _) => const FeatureStubScreen(
-          title: 'Bots',
-          icon: Icons.smart_toy_outlined,
-          description: 'Create and customize bots, system prompts, and enabled tools.',
-        ),
+        builder: (_, _) => const BotsScreen(),
       ),
       GoRoute(
         path: '/providers',
-        builder: (_, _) => const FeatureStubScreen(
-          title: 'LLM Providers',
-          icon: Icons.hub_outlined,
-          description: 'Configure OpenAI, Anthropic, xAI, Ollama, and OpenAI-compatible endpoints.',
-        ),
+        builder: (_, _) => const ProvidersScreen(),
       ),
       GoRoute(
         path: '/memories',
-        builder: (_, _) => const FeatureStubScreen(
-          title: 'Memories',
-          icon: Icons.psychology_outlined,
-          description: 'Browse, search, edit, and clear persistent memories.',
-        ),
+        builder: (_, _) => const MemoriesScreen(),
       ),
       GoRoute(
         path: '/routines',
-        builder: (_, _) => const FeatureStubScreen(
-          title: 'Routines',
-          icon: Icons.schedule_outlined,
-          description: 'Manage scheduled prompts and view execution history.',
-        ),
+        builder: (_, _) => const RoutinesScreen(),
       ),
       GoRoute(
         path: '/mcp',
-        builder: (_, _) => const FeatureStubScreen(
-          title: 'MCP Servers',
-          icon: Icons.extension_outlined,
-          description: 'Connect and manage Model Context Protocol tool servers.',
-        ),
+        builder: (_, _) => const McpScreen(),
       ),
       GoRoute(
         path: '/admin',
-        builder: (_, _) => const FeatureStubScreen(
-          title: 'Admin',
-          icon: Icons.admin_panel_settings_outlined,
-          description: 'Manage users, server settings, and system health.',
-        ),
+        builder: (_, _) => const AdminScreen(),
       ),
     ],
   );
