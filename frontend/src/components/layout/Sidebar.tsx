@@ -4,11 +4,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive,
   Bot as BotIcon,
+  Brain,
   Check,
+  Clock,
   Cpu,
   LogOut,
   MessageSquare,
   Pencil,
+  Plug,
   Plus,
   Search,
   Shield,
@@ -372,6 +375,18 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         <NavLink to="/bots" onClick={onNavigate} className={navLinkClass}>
           <BotIcon className="h-4 w-4" />
           Bots
+        </NavLink>
+        <NavLink to="/memories" onClick={onNavigate} className={navLinkClass}>
+          <Brain className="h-4 w-4" />
+          Memories
+        </NavLink>
+        <NavLink to="/routines" onClick={onNavigate} className={navLinkClass}>
+          <Clock className="h-4 w-4" />
+          Routines
+        </NavLink>
+        <NavLink to="/mcp" onClick={onNavigate} className={navLinkClass}>
+          <Plug className="h-4 w-4" />
+          MCP
         </NavLink>
         <NavLink to="/providers" onClick={onNavigate} className={navLinkClass}>
           <Cpu className="h-4 w-4" />

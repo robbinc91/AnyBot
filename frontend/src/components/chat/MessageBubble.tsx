@@ -11,6 +11,12 @@ export interface MessageBubbleProps {
   botName?: string
   botAvatar?: string | null
   attachedFiles?: FileRecord[]
+  onApprovalDecision?: (
+    messageId: string,
+    toolCallId: string,
+    approvalId: string,
+    decision: 'approved' | 'denied' | 'expired',
+  ) => void
 }
 
 export function MessageBubble({
@@ -18,6 +24,7 @@ export function MessageBubble({
   botName = 'Assistant',
   botAvatar,
   attachedFiles = [],
+  onApprovalDecision,
 }: MessageBubbleProps) {
   const isUser = message.role === 'user'
   const isStreaming = message.status === 'streaming' || message.status === 'pending'
@@ -91,7 +98,16 @@ export function MessageBubble({
               {message.tool_calls && message.tool_calls.length > 0 && (
                 <div className="mb-2">
                   {message.tool_calls.map((tc) => (
-                    <ToolCallCard key={tc.id} toolCall={tc} />
+                    <ToolCallCard
+                      key={tc.id}
+                      toolCall={tc}
+                      onApprovalDecision={
+                        onApprovalDecision
+                          ? (toolCallId, approvalId, decision) =>
+                              onApprovalDecision(message.id, toolCallId, approvalId, decision)
+                          : undefined
+                      }
+                    />
                   ))}
                 </div>
               )}
