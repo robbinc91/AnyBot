@@ -30,9 +30,13 @@ abstract final class ApiEndpoints {
   // Bots
   static const String bots = '/api/v1/bots';
   static String bot(String id) => '/api/v1/bots/$id';
+  static String botDuplicate(String id) => '/api/v1/bots/$id/duplicate';
 
   // Providers
   static const String providers = '/api/v1/providers';
+  static String provider(String id) => '/api/v1/providers/$id';
+  static const String providerTestUnsaved = '/api/v1/providers/test';
+  static String providerTest(String id) => '/api/v1/providers/$id/test';
   static String providerModels(String id) => '/api/v1/providers/$id/models';
 
   // Conversations & Streaming
@@ -58,6 +62,31 @@ abstract final class ApiEndpoints {
   static String approvalApprove(String id) => '/api/v1/approvals/$id/approve';
   static String approvalDeny(String id) => '/api/v1/approvals/$id/deny';
 
+  // Memories
+  static const String memories = '/api/v1/memories';
+  static String memory(String id) => '/api/v1/memories/$id';
+
+  // Routines
+  static const String routines = '/api/v1/routines';
+  static String routine(String id) => '/api/v1/routines/$id';
+  static String routinePause(String id) => '/api/v1/routines/$id/pause';
+  static String routineResume(String id) => '/api/v1/routines/$id/resume';
+  static String routineRun(String id) => '/api/v1/routines/$id/run';
+  static String routineRuns(String id) => '/api/v1/routines/$id/runs';
+
+  // MCP Servers
+  static const String mcpServers = '/api/v1/mcp/servers';
+  static String mcpServer(String id) => '/api/v1/mcp/servers/$id';
+  static String mcpServerRefresh(String id) =>
+      '/api/v1/mcp/servers/$id/refresh';
+  static String mcpServerTools(String id) => '/api/v1/mcp/servers/$id/tools';
+
   // Admin
   static const String adminPrefix = '/api/v1/admin';
+  static const String adminUsers = '/api/v1/admin/users';
+  static String adminUser(String id) => '/api/v1/admin/users/$id';
+  static String adminUserResetPassword(String id) =>
+      '/api/v1/admin/users/$id/reset-password';
+  static const String adminSettings = '/api/v1/admin/settings';
+  static const String adminHealth = '/api/v1/admin/health';
 }

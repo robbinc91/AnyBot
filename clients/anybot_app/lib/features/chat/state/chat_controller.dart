@@ -458,6 +458,41 @@ class ChatController extends Notifier<ChatState> {
     }
   }
 
+  Future<void> refreshCatalog() async {
+    try {
+      final results = await Future.wait([
+        _repo.listBots(),
+        _repo.listProviders(),
+        _repo.listConversations(query: state.searchQuery),
+      ]);
+      final bots = results[0] as List<BotModel>;
+      final providers = results[1] as List<ProviderSummary>;
+      final conversations = results[2] as List<ConversationModel>;
+      final selectedBotId =
+          bots.any((b) => b.id == state.selectedBotId)
+              ? state.selectedBotId
+              : (bots.firstWhere(
+                    (b) => b.isDefault,
+                    orElse: () => bots.isNotEmpty
+                        ? bots.first
+                        : const BotModel(
+                            id: '',
+                            userId: '',
+                            name: '',
+                            systemPrompt: '',
+                          ),
+                  ).id);
+      state = state.copyWith(
+        bots: bots,
+        providers: providers,
+        conversations: conversations,
+        selectedBotId: (selectedBotId == null || selectedBotId.isEmpty) ? null : selectedBotId,
+      );
+    } catch (_) {
+      // Best-effort catalog refresh.
+    }
+  }
+
   Future<void> refreshConversations({String? query}) async {
     final q = query ?? state.searchQuery;
     state = state.copyWith(searchQuery: q);

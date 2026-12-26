@@ -26,6 +26,26 @@ class UserModel {
 
   bool get isAdmin => role == 'admin';
 
+  UserModel copyWith({
+    String? role,
+    bool? isActive,
+    bool? mustChangePassword,
+    String? timezone,
+  }) {
+    return UserModel(
+      id: id,
+      email: email,
+      username: username,
+      role: role ?? this.role,
+      isActive: isActive ?? this.isActive,
+      mustChangePassword: mustChangePassword ?? this.mustChangePassword,
+      timezone: timezone ?? this.timezone,
+      lastLoginAt: lastLoginAt,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+    );
+  }
+
   factory UserModel.fromJson(Map<String, dynamic> json) {
     return UserModel(
       id: json['id']?.toString() ?? '',
