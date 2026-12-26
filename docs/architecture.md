@@ -845,3 +845,31 @@ Adds (1) direct 1:1 bot-to-bot messaging/delegation (`delegate_to_bot`) and (2) 
   - `turn_start` (`{bot_id, bot_name, avatar_icon, turn_index, max_turns}`)
   - `message_start`, `token`, `tool_call_start`, `tool_approval_required`, `tool_call_result`, `message_end`, `notice`, `error` — all carry `bot_id` and `bot_name` (and `delegate_to_bot` tool events include `delegation_id`, `target_bot_id`, `target_bot_name`, `mode`).
   - `room_run_end` (`{room_id, turns_executed, stopped, status}`).
+### 16.4 Milestone 4 Edge-Case Rulings (QA Test-Plan §13)
+1. **`conversations.kind` values (CRITICAL):** Keep existing `'chat'` (1:1 default) and `'routine'` untouched; add `'room'` as the third value (`'chat' | 'routine' | 'room'`). Never rename `'chat'` to `'direct'`.
+2. **Legacy `/conversations/*` isolation:** `GET /api/v1/conversations` excludes `kind='room'` by default (unless `?kind=room` is passed); `GET /api/v1/conversations/{id}/messages` works for rooms too (returning `sender_bot_id`/`sender_bot_name`), while `POST /api/v1/conversations/{id}/messages` rejects `kind='room'` with `400` pointing to `/api/v1/rooms/{id}/messages`. Routines never target rooms.
+3. **Non-unique bot names:** `delegate_to_bot` resolves `target_bot` by UUID first; if matching by name (case-insensitive) yields `> 1` bots for that user, return a structured error (`"ambiguous_bot_name"` with matching `{id, name}` list so the bot can retry by UUID). In rooms, `@BotName` longest-match matches the participant in lowest `position` order if duplicate names exist in the same room.
+4. **Bot `enabled_tools` update & duplication:** `EnabledTools` defaults `delegation=False, delegation_allowed_bot_ids=[]`; `PATCH /bots/{id}` merges omitted `enabled_tools` keys from existing values rather than wiping them. Duplicating a bot copies `delegation` and `delegation_allowed_bot_ids` (filtering out the new self-ID). A target bot does NOT need `delegation=True` to *receive* a delegation — `delegation` controls whether a bot can *initiate* delegations.
+5. **Sync timeout vs interactive approval wait:** Approval wait time (up to 300s) is **excluded** from the 120s delegation execution timeout (pause/reset timer around approval await, or run `asyncio.wait_for` only on LLM/tool compute); if a delegation times out or is cancelled while an approval is still pending, mark that `ToolApproval` expired/denied.
+6. **Cancellation & Async handoff semantics:**
+   - Add `'cancelled'` to `bot_delegations.status` (`queued | running | completed | failed | timed_out | cancelled`).
+   - Clicking **Stop** cancels in-flight `sync` (and nested) delegations and marks them `'cancelled'`, but does NOT cancel already-queued `async` handoffs (they run independently in the target bot's conversation).
+   - `async` handoff creates a new `'chat'` conversation with the target bot titled `"Handoff from <caller_name>"` (reusing none so unrelated chats stay clean), runs under the same `DELEGATION_TIMEOUT_SECONDS`, and persists result/error in `bot_delegations`.
+7. **Delegation approval exemption, audit & room scope:**
+   - `delegate_to_bot` and `list_collaborator_bots` are **exempt** from `approve_every` (they are safe orchestration tools; any gated tools invoked *by the target bot* still enforce approval gates).
+   - Rejected delegation attempts (depth, cycle, forbidden/isolation, ambiguous) **do** write a `bot_delegations` row with `status='failed'` and `error=...` for auditability.
+   - Room bots with `delegation=True` may delegate to any allowed bot of that user (respecting `delegation_allowed_bot_ids`), not restricted only to room participants.
+8. **Group room invariants:**
+   - Deduplicate `bot_ids` on create and reject `< 2` unique user-owned bots with `422` (max 10 participants per room).
+   - Reject `max_bot_turns < 1` or `> 10` with `422` (validate, don't silently clamp).
+   - When `routing_mode='coordinator'`, `coordinator_bot_id` must be one of the room's participants (`422` otherwise). If the coordinator is removed or deleted via `DELETE /bots/{id}`, automatically fall back `coordinator_bot_id` to the first remaining participant (or `None` if `< 2` remain).
+   - If `DELETE /bots/{id}` drops a room below `2` participants, the room remains readable for history, while `POST /rooms/{id}/messages` returns `400` (`"Room needs at least 2 participants to send messages"`) until another bot is added.
+9. **Room Stop & Redis key hygiene:**
+   - `POST /api/v1/rooms/{room_id}/stop` returns `{"stopped": true, "room_id": "...", "active_message_id": "<uuid or null>"}` (nullable `active_message_id` when stopping between turns or with no active run).
+   - Clear `room:stop:{room_id}` at the **start** of every new `POST /api/v1/rooms/{room_id}/messages` run (and key per `run_id` internally) so a previous Stop never cancels the next user message.
+10. **Mention parsing, turn cap, concurrency & SSE re-attach:**
+    - `@BotName` parser ignores mentions inside fenced code blocks (`` ```...``` ``) and inline code (`` `...` ``), requires a non-word boundary before `@` (so `bob@Alpha.com` does not match), and requires a word/punctuation boundary after the bot name (so `@Alphabet` does not match `@Alpha`).
+    - Follow-up bot `@mentions` append to the turn queue (deduped against already-queued bots and self), strictly capped at `room.max_bot_turns` total bot turns per user message (including `round_robin` when participant count `> max_bot_turns`).
+    - `room_run_end.status` enum: `'completed' | 'stopped' | 'partial_error' | 'failed'`. If one bot turn errors in `round_robin`, emit `error` for that turn and mark run `'partial_error'` (or `'failed'` if 0 turns succeeded).
+    - Sending a new user message while a room run is active returns `409 Conflict` (`"Room run already in progress"`). Editing room settings/participants mid-run takes effect on the next user message.
+    - `GET /api/v1/rooms/{room_id}/stream?after_seq=...` replays missed SSE events using a monotonic per-room-run `seq` counter across all bot turns in the active run (stored in Redis stream/list with TTL 600s).
