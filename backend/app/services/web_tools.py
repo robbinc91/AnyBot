@@ -156,6 +156,14 @@ async def run_web_search(
 
     limit = max(1, min(int(max_results), 20))
     backend, base_url, api_key = await get_web_search_config(db, settings)
+    if backend == "none":
+        return {
+            "query": cleaned_query,
+            "backend": "none",
+            "disabled": True,
+            "error": "Web search is disabled by the administrator.",
+            "results": [],
+        }
     timeout = httpx.Timeout(settings.web_fetch_timeout_seconds, connect=10.0)
 
     try:

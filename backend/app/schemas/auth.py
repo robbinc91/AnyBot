@@ -128,7 +128,7 @@ class AdminResetPasswordRequest(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
 
 
-WebSearchBackend = Literal["searxng", "brave", "tavily", "serper"]
+WebSearchBackend = Literal["none", "searxng", "brave", "tavily", "serper"]
 
 
 class AdminSettingsOut(BaseModel):

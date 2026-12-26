@@ -71,6 +71,8 @@ def test_alembic_upgrade_and_downgrade_sqlite(tmp_path: Path, monkeypatch):
     # Verify partial unique index exists on bots.
     bot_indexes = {idx["name"] for idx in inspector.get_indexes("bots")}
     assert "uq_bots_user_default" in bot_indexes
+    mcp_cols = {c["name"] for c in inspector.get_columns("mcp_servers")}
+    assert {"has_headers", "has_env", "health_status"}.issubset(mcp_cols)
 
     # Verify downgrade removes all M1 tables cleanly.
     command.downgrade(cfg, "base")
@@ -143,6 +145,7 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
         "ck_routine_runs_valid_trigger",
         "ck_routine_runs_valid_status",
         "ck_mcp_servers_valid_transport",
+        "ck_mcp_servers_valid_health_status",
     ):
         assert expected_ck in sql
 

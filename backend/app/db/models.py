@@ -617,6 +617,10 @@ class MCPServer(Base, TimestampMixin):
             "transport IN ('streamable-http', 'sse', 'stdio')",
             name="valid_transport",
         ),
+        CheckConstraint(
+            "health_status IN ('unknown', 'healthy', 'unhealthy', 'degraded', 'error')",
+            name="valid_health_status",
+        ),
         Index("ix_mcp_servers_owner_user_id", "owner_user_id"),
         Index("ix_mcp_servers_owner_updated_at", "owner_user_id", "updated_at"),
     )
@@ -645,6 +649,15 @@ class MCPServer(Base, TimestampMixin):
     )
     secrets_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     secrets_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    has_headers: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    has_env: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    health_status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="unknown", server_default=text("'unknown'")
+    )
     is_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )

@@ -14,6 +14,7 @@ from app.core.errors import register_exception_handlers
 from app.core.rate_limit import AuthRateLimitMiddleware, close_redis_client
 from app.db.session import dispose_engine, get_session_factory
 from app.services.chat import wait_for_all_streams
+from app.services.routines import start_scheduler, stop_scheduler
 from app.services.users import seed_initial_admin
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -34,9 +35,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 logger.error("Failed to seed initial admin: %s", type(exc).__name__)
                 raise
 
-    yield
-
-    await wait_for_all_streams()
+    start_scheduler(settings)
+    try:
+        yield
+    finally:
+        await stop_scheduler()
+        await wait_for_all_streams()
     await close_redis_client()
     await dispose_engine()
 
