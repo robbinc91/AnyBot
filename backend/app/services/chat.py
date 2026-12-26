@@ -20,6 +20,7 @@ from app.core.rate_limit import get_redis_client
 from app.db.base import utcnow
 from app.db.models import Bot, Conversation, FileRecord, LLMProvider, Message, User
 from app.db.session import get_session_factory
+from app.services.approvals import create_approval, requires_approval, wait_for_approval
 from app.services.conversations import get_owned_conversation
 from app.services.files import read_file_bytes
 from app.services.llm.types import (
@@ -29,11 +30,26 @@ from app.services.llm.types import (
     Done,
     ErrorEvent,
     TextDelta,
+    ToolCallComplete,
     Usage,
 )
 from app.services.llm.vision import supports_vision
+from app.services.memory import build_memory_context
 from app.services.providers import create_adapter_for_provider, get_visible_provider
-from app.services.settings import KEY_DEFAULT_MODEL_ID, KEY_DEFAULT_PROVIDER_ID, get_setting
+from app.services.settings import (
+    KEY_DEFAULT_MODEL_ID,
+    KEY_DEFAULT_PROVIDER_ID,
+    get_approval_timeout_seconds,
+    get_memory_injection_budget,
+    get_setting,
+)
+from app.services.tools import (
+    ToolContext,
+    ToolExecutionOutput,
+    ToolSpec,
+    get_enabled_tools_for_bot,
+    serialize_tool_output,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -345,6 +361,7 @@ async def _persist_message_state(
     conversation_id: uuid.UUID,
     content: str,
     status: str,
+    tool_calls: list[dict[str, Any]] | None = None,
     usage: dict[str, Any] | None = None,
     error: str | None = None,
     update_last_message_at: bool = False,
@@ -357,6 +374,8 @@ async def _persist_message_state(
             "status": status,
             "updated_at": now,
         }
+        if tool_calls is not None:
+            values["tool_calls"] = tool_calls
         if usage is not None:
             values["usage"] = usage
         if error is not None:
@@ -377,26 +396,51 @@ async def _run_streaming_task(
     adapter: Any,
     chat_request: ChatRequest,
     settings: Settings,
+    bot_id: uuid.UUID | None = None,
+    enabled_tool_specs: list[ToolSpec] | None = None,
+    execution_policy: str = "safe_reads_auto",
+    headless_routine: bool = False,
 ) -> None:
-    """Background task running the provider stream and persisting results independently."""
+    """Background task running the bounded agent tool loop and persisting results independently."""
     watcher = asyncio.create_task(_watch_redis_cancel(stream, settings))
     usage_dict: dict[str, Any] | None = None
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
     finish_reason = "stop"
     final_status = "complete"
     error_code: str | None = None
     error_message: str | None = None
     last_persist = time.monotonic()
 
+    tool_map: dict[str, ToolSpec] = {s.name: s for s in (enabled_tool_specs or [])}
+    openai_tools = [s.to_openai_tool() for s in (enabled_tool_specs or [])] or None
+    loop_messages = list(chat_request.messages)
+    persisted_tool_calls: list[dict[str, Any]] = []
+    max_iterations = max(1, settings.max_tool_iterations)
+
     try:
         stream.emit("message_start", _message_start_payload(stream))
         for notice in stream.notices:
             stream.emit("notice", {"message": notice})
 
-        if await _is_cancelled(stream, settings):
-            final_status = "stopped"
-            finish_reason = "stopped"
-        else:
-            event_iter = adapter.stream_chat(chat_request).__aiter__()
+        for iteration in range(max_iterations):
+            if await _is_cancelled(stream, settings):
+                final_status = "stopped"
+                finish_reason = "stopped"
+                break
+
+            req = ChatRequest(
+                model=chat_request.model,
+                messages=loop_messages,
+                temperature=chat_request.temperature,
+                max_tokens=chat_request.max_tokens,
+                tools=openai_tools,
+            )
+            turn_text_parts: list[str] = []
+            turn_tool_calls: list[ToolCallComplete] = []
+            turn_error = False
+
+            event_iter = adapter.stream_chat(req).__aiter__()
             while True:
                 if await _is_cancelled(stream, settings):
                     final_status = "stopped"
@@ -429,6 +473,7 @@ async def _run_streaming_task(
                     break
 
                 if isinstance(event, TextDelta):
+                    turn_text_parts.append(event.text)
                     stream.accumulated_text += event.text
                     stream.emit(
                         "token",
@@ -440,24 +485,271 @@ async def _run_streaming_task(
                             conversation_id=stream.conversation_id,
                             content=stream.accumulated_text,
                             status="streaming",
+                            tool_calls=persisted_tool_calls if persisted_tool_calls else None,
                         )
                         last_persist = time.monotonic()
+                elif isinstance(event, ToolCallComplete):
+                    turn_tool_calls.append(event)
                 elif isinstance(event, Usage):
+                    total_prompt_tokens += event.prompt_tokens
+                    total_completion_tokens += event.completion_tokens
                     usage_dict = {
-                        "prompt_tokens": event.prompt_tokens,
-                        "completion_tokens": event.completion_tokens,
-                        "total_tokens": event.total_tokens,
+                        "prompt_tokens": total_prompt_tokens,
+                        "completion_tokens": total_completion_tokens,
+                        "total_tokens": total_prompt_tokens + total_completion_tokens,
                     }
                 elif isinstance(event, Done):
-                    finish_reason = event.finish_reason or "stop"
-                    if finish_reason not in ("stop", "stopped", "length", "error"):
-                        finish_reason = "stop"
+                    if not turn_tool_calls:
+                        finish_reason = event.finish_reason or "stop"
+                        if finish_reason not in ("stop", "stopped", "length", "error"):
+                            finish_reason = "stop"
                 elif isinstance(event, ErrorEvent):
                     final_status = "error"
                     finish_reason = "error"
                     error_code = event.code
                     error_message = event.message
+                    turn_error = True
                     break
+
+            if final_status == "stopped" or turn_error:
+                break
+
+            # No tool calls -> generation complete.
+            if not turn_tool_calls:
+                break
+
+            # Append assistant turn (with tool_calls) before executing tools.
+            assistant_turn_calls = [
+                {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "arguments": tc.arguments
+                    if isinstance(tc.arguments, dict)
+                    else {"raw": tc.arguments},
+                }
+                for tc in turn_tool_calls
+            ]
+            loop_messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content="".join(turn_text_parts),
+                    tool_calls=assistant_turn_calls,
+                )
+            )
+
+            cancelled_during_tools = False
+            factory = get_session_factory()
+            for tc in turn_tool_calls:
+                if await _is_cancelled(stream, settings):
+                    final_status = "stopped"
+                    finish_reason = "stopped"
+                    cancelled_during_tools = True
+                    break
+
+                tc_args: dict[str, Any] = (
+                    tc.arguments if isinstance(tc.arguments, dict) else {"raw": tc.arguments}
+                )
+                started_iso = utcnow().isoformat()
+                tc_record: dict[str, Any] = {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "arguments": tc_args,
+                    "status": "running",
+                    "output": None,
+                    "error": None,
+                    "truncated": False,
+                    "output_file_id": None,
+                    "approval_id": None,
+                    "expires_at": None,
+                    "duration_ms": None,
+                    "started_at": started_iso,
+                    "finished_at": None,
+                }
+                persisted_tool_calls.append(tc_record)
+                stream.emit(
+                    "tool_call_start",
+                    {
+                        "message_id": str(stream.message_id),
+                        "tool_call_id": tc.id,
+                        "name": tc.name,
+                        "arguments": tc_args,
+                        "started_at": started_iso,
+                    },
+                )
+                await _persist_message_state(
+                    message_id=stream.message_id,
+                    conversation_id=stream.conversation_id,
+                    content=stream.accumulated_text,
+                    status="streaming",
+                    tool_calls=persisted_tool_calls,
+                )
+
+                t0 = time.monotonic()
+                tool_output: ToolExecutionOutput
+
+                spec = tool_map.get(tc.name)
+                if spec is None:
+                    tool_output = ToolExecutionOutput(
+                        status="error",
+                        output=None,
+                        error=f"Tool '{tc.name}' is not enabled or does not exist.",
+                    )
+                else:
+                    need_approval = requires_approval(execution_policy, tc.name)
+                    approved = True
+                    if need_approval:
+                        if headless_routine:
+                            approved = False
+                            tool_output = ToolExecutionOutput(
+                                status="denied",
+                                output={
+                                    "status": "denied",
+                                    "reason": "approval_required_in_headless_routine",
+                                },
+                                error="Approval required in headless routine.",
+                            )
+                        else:
+                            async with factory() as app_db:
+                                ttl = await get_approval_timeout_seconds(app_db, settings)
+                                approval_row = await create_approval(
+                                    app_db,
+                                    user_id=stream.user_id,
+                                    conversation_id=stream.conversation_id,
+                                    message_id=stream.message_id,
+                                    tool_call_id=tc.id,
+                                    tool_name=tc.name,
+                                    arguments=tc_args,
+                                    timeout_seconds=ttl,
+                                )
+                                await app_db.commit()
+                                await app_db.refresh(approval_row)
+
+                            tc_record["status"] = "awaiting_approval"
+                            tc_record["approval_id"] = str(approval_row.id)
+                            tc_record["expires_at"] = approval_row.expires_at.isoformat()
+                            await _persist_message_state(
+                                message_id=stream.message_id,
+                                conversation_id=stream.conversation_id,
+                                content=stream.accumulated_text,
+                                status="awaiting_approval",
+                                tool_calls=persisted_tool_calls,
+                            )
+                            stream.emit(
+                                "tool_approval_required",
+                                {
+                                    "message_id": str(stream.message_id),
+                                    "tool_call_id": tc.id,
+                                    "approval_id": str(approval_row.id),
+                                    "name": tc.name,
+                                    "arguments": tc_args,
+                                    "expires_at": approval_row.expires_at.isoformat(),
+                                },
+                            )
+
+                            decision = await wait_for_approval(
+                                approval_row.id,
+                                cancel_event=stream.cancel_event,
+                                settings=settings,
+                            )
+                            if decision == "cancelled":
+                                final_status = "stopped"
+                                finish_reason = "stopped"
+                                cancelled_during_tools = True
+                                break
+                            if decision == "approved":
+                                tc_record["status"] = "running"
+                                await _persist_message_state(
+                                    message_id=stream.message_id,
+                                    conversation_id=stream.conversation_id,
+                                    content=stream.accumulated_text,
+                                    status="streaming",
+                                    tool_calls=persisted_tool_calls,
+                                )
+                            else:
+                                approved = False
+                                reason = "expired" if decision == "expired" else "denied_by_user"
+                                tool_output = ToolExecutionOutput(
+                                    status="denied",
+                                    output={"status": "denied", "reason": reason},
+                                    error=f"Tool execution was {reason}.",
+                                )
+
+                    if approved:
+                        try:
+                            async with factory() as tool_db:
+                                ctx = ToolContext(
+                                    db=tool_db,
+                                    settings=settings,
+                                    user_id=stream.user_id,
+                                    bot_id=bot_id,
+                                    conversation_id=stream.conversation_id,
+                                    message_id=stream.message_id,
+                                    headless_routine=headless_routine,
+                                )
+                                tool_output = await spec.handler(ctx, tc_args)
+                        except Exception as exc:  # noqa: BLE001 - isolate tool errors from loop
+                            logger.warning("Tool '%s' failed: %s", tc.name, type(exc).__name__)
+                            tool_output = ToolExecutionOutput(
+                                status="error",
+                                output=None,
+                                error=f"Tool execution failed: {type(exc).__name__}.",
+                            )
+
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                finished_iso = utcnow().isoformat()
+                tc_record["status"] = tool_output.status
+                tc_record["output"] = tool_output.output
+                tc_record["error"] = tool_output.error
+                tc_record["truncated"] = tool_output.truncated
+                tc_record["output_file_id"] = tool_output.output_file_id
+                tc_record["duration_ms"] = duration_ms
+                tc_record["finished_at"] = finished_iso
+
+                stream.emit(
+                    "tool_call_result",
+                    {
+                        "message_id": str(stream.message_id),
+                        "tool_call_id": tc.id,
+                        "name": tc.name,
+                        "status": tool_output.status,
+                        "output": tool_output.output,
+                        "error": tool_output.error,
+                        "truncated": tool_output.truncated,
+                        "output_file_id": tool_output.output_file_id,
+                        "duration_ms": duration_ms,
+                        "finished_at": finished_iso,
+                    },
+                )
+                await _persist_message_state(
+                    message_id=stream.message_id,
+                    conversation_id=stream.conversation_id,
+                    content=stream.accumulated_text,
+                    status="streaming",
+                    tool_calls=persisted_tool_calls,
+                )
+
+                tool_result_payload = (
+                    tool_output.output
+                    if tool_output.output is not None
+                    else {"status": tool_output.status, "error": tool_output.error}
+                )
+                loop_messages.append(
+                    ChatMessage(
+                        role="tool",
+                        tool_call_id=tc.id,
+                        content=serialize_tool_output(tool_result_payload),
+                    )
+                )
+
+            if cancelled_during_tools:
+                break
+
+            if iteration == max_iterations - 1:
+                finish_reason = "length"
+                stream.emit(
+                    "notice",
+                    {"message": f"Reached maximum tool iterations ({max_iterations})."},
+                )
     except asyncio.CancelledError:
         final_status = "stopped"
         finish_reason = "stopped"
@@ -479,6 +771,7 @@ async def _run_streaming_task(
             conversation_id=stream.conversation_id,
             content=stream.accumulated_text,
             status=final_status,
+            tool_calls=persisted_tool_calls if persisted_tool_calls else None,
             usage=usage_dict,
             error=error_message,
             update_last_message_at=True,
@@ -733,6 +1026,41 @@ async def start_chat_stream(
         model_id=model_id,
         settings=settings,
     )
+
+    enabled_tools_cfg = bot.enabled_tools if bot is not None else {}
+    enabled_tool_specs = get_enabled_tools_for_bot(enabled_tools_cfg)
+    execution_policy = bot.execution_policy if bot is not None else "safe_reads_auto"
+
+    # Auto-inject relevant memories when enabled on the bot (AC-7.3, §14 ruling #6).
+    if enabled_tools_cfg.get("memory"):
+        mem_budget = await get_memory_injection_budget(db, settings)
+        mem_ctx = await build_memory_context(
+            db,
+            user_id=user.id,
+            bot_id=bot.id if bot is not None else None,
+            query=content,
+            budget_chars=mem_budget,
+            max_items=settings.memory_injection_max_items,
+        )
+        if mem_ctx:
+            insert_idx = 1 if chat_messages and chat_messages[0].role == "system" else 0
+            chat_messages.insert(insert_idx, ChatMessage(role="system", content=mem_ctx))
+
+    # Stage uploaded files into user workspace when shell tools are enabled (§14 ruling #1).
+    if enabled_tools_cfg.get("shell") and attached_files:
+        try:
+            from app.services.sandbox import stage_uploaded_files_in_workspace
+
+            staged = stage_uploaded_files_in_workspace(
+                attached_files, user_id=user.id, settings=settings
+            )
+            if staged:
+                notices.append(f"Staged {len(staged)} file(s) in workspace uploads/.")
+        except ImportError:
+            pass
+        except OSError as exc:
+            logger.warning("Could not stage files into workspace: %s", type(exc).__name__)
+
     chat_request = ChatRequest(
         model=model_id,
         messages=chat_messages,
@@ -758,6 +1086,9 @@ async def start_chat_stream(
             adapter=adapter,
             chat_request=chat_request,
             settings=settings,
+            bot_id=bot.id if bot is not None else None,
+            enabled_tool_specs=enabled_tool_specs,
+            execution_policy=execution_policy,
         )
     )
     return _stream_events_from_queue(stream, queue)
@@ -783,7 +1114,7 @@ async def stop_generation(
     if msg is None:
         raise AppError(404, "Message not found.", "not_found")
 
-    if msg.status not in ("streaming", "pending"):
+    if msg.status not in ("streaming", "pending", "awaiting_approval"):
         return msg
 
     # Set Redis cancel flag (TTL 5 min) + publish for multi-worker cancellation.

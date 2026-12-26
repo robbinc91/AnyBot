@@ -56,6 +56,33 @@ class Settings(BaseSettings):
     provider_timeout_seconds: float = Field(default=20.0, gt=0)
     provider_models_cache_ttl_seconds: int = Field(default=60, ge=0)
 
+    # Milestone 2: Agent runtime & tool loop
+    max_tool_iterations: int = Field(default=10, ge=1, le=50)
+    memory_injection_budget: int = Field(default=4000, ge=0, le=64000)
+    memory_injection_max_items: int = Field(default=15, ge=0, le=100)
+    sandbox_shared_gid: int = 10001
+    approval_timeout_seconds: int = Field(default=300, ge=10, le=3600)
+
+    # Milestone 2: Sandboxed shell & file execution
+    sandbox_mode: str = "docker"  # "docker" | "mock"
+    docker_host: str = ""
+    sandbox_image: str = "anybot-sandbox:latest"
+    sandbox_cpu_limit: float = Field(default=1.0, gt=0)
+    sandbox_memory_mb: int = Field(default=512, ge=64, le=16384)
+    sandbox_pids_limit: int = Field(default=128, ge=16, le=4096)
+    sandbox_timeout_seconds: int = Field(default=60, ge=1, le=600)
+    shell_output_truncate_bytes: int = Field(default=20480, ge=1024)
+
+    # Milestone 2: Web search & fetch
+    search_provider: str = "searxng"
+    searxng_url: str = "http://searxng:8080"
+    brave_api_key: str = ""
+    tavily_api_key: str = ""
+    serper_api_key: str = ""
+    web_fetch_timeout_seconds: float = Field(default=15.0, gt=0)
+    web_fetch_max_bytes: int = Field(default=2_000_000, ge=1024)
+    web_fetch_max_output_chars: int = Field(default=50_000, ge=1000)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

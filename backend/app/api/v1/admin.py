@@ -28,11 +28,19 @@ from app.schemas.auth import (
 from app.services.settings import (
     KEY_ALLOW_REGISTRATION,
     KEY_ALLOW_USER_LOCAL_PROVIDERS,
+    KEY_APPROVAL_TIMEOUT_SECONDS,
     KEY_DEFAULT_MODEL_ID,
     KEY_DEFAULT_PROVIDER_ID,
     KEY_MAX_UPLOAD_BYTES,
+    KEY_MEMORY_INJECTION_BUDGET,
+    KEY_SANDBOX_CPU_LIMIT,
+    KEY_SANDBOX_MEMORY_MB,
+    KEY_SANDBOX_TIMEOUT_SECONDS,
+    KEY_WEB_SEARCH_BACKEND,
+    KEY_WEB_SEARCH_BASE_URL,
     get_all_admin_settings,
     set_setting,
+    set_web_search_api_key,
 )
 from app.services.users import (
     create_user_with_default_bot,
@@ -156,6 +164,7 @@ async def patch_admin_settings(
     payload: AdminSettingsUpdateRequest,
     admin: User = Depends(require_admin),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> AdminSettingsOut:
     fields = payload.model_fields_set
     if KEY_ALLOW_REGISTRATION in fields and payload.allow_registration is not None:
@@ -196,6 +205,53 @@ async def patch_admin_settings(
             )
     if KEY_DEFAULT_MODEL_ID in fields:
         await set_setting(db, KEY_DEFAULT_MODEL_ID, payload.default_model_id, updated_by=admin.id)
+    if KEY_WEB_SEARCH_BACKEND in fields and payload.web_search_backend is not None:
+        await set_setting(
+            db, KEY_WEB_SEARCH_BACKEND, payload.web_search_backend, updated_by=admin.id
+        )
+    if KEY_WEB_SEARCH_BASE_URL in fields:
+        await set_setting(
+            db,
+            KEY_WEB_SEARCH_BASE_URL,
+            (payload.web_search_base_url or "").strip(),
+            updated_by=admin.id,
+        )
+    if "web_search_api_key" in fields:
+        await set_web_search_api_key(
+            db,
+            payload.web_search_api_key,
+            settings=settings,
+            updated_by=admin.id,
+        )
+    if KEY_SANDBOX_CPU_LIMIT in fields and payload.sandbox_cpu_limit is not None:
+        await set_setting(
+            db, KEY_SANDBOX_CPU_LIMIT, float(payload.sandbox_cpu_limit), updated_by=admin.id
+        )
+    if KEY_SANDBOX_MEMORY_MB in fields and payload.sandbox_memory_mb is not None:
+        await set_setting(
+            db, KEY_SANDBOX_MEMORY_MB, int(payload.sandbox_memory_mb), updated_by=admin.id
+        )
+    if KEY_SANDBOX_TIMEOUT_SECONDS in fields and payload.sandbox_timeout_seconds is not None:
+        await set_setting(
+            db,
+            KEY_SANDBOX_TIMEOUT_SECONDS,
+            int(payload.sandbox_timeout_seconds),
+            updated_by=admin.id,
+        )
+    if KEY_MEMORY_INJECTION_BUDGET in fields and payload.memory_injection_budget is not None:
+        await set_setting(
+            db,
+            KEY_MEMORY_INJECTION_BUDGET,
+            int(payload.memory_injection_budget),
+            updated_by=admin.id,
+        )
+    if KEY_APPROVAL_TIMEOUT_SECONDS in fields and payload.approval_timeout_seconds is not None:
+        await set_setting(
+            db,
+            KEY_APPROVAL_TIMEOUT_SECONDS,
+            int(payload.approval_timeout_seconds),
+            updated_by=admin.id,
+        )
 
     await db.commit()
     values = await get_all_admin_settings(db)
