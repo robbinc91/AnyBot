@@ -130,8 +130,9 @@ void main() {
       expect(networkErrFired, 1);
       expect(await store.readRefreshToken(), 'valid-refresh');
       expect(store.clearCount, 0);
-      // Note: auth_state.dart bootstrap() catches ApiException with e.isUnauthorized == true
-      // and calls tokenStore.clearTokens() unconditionally, violating §15.4 #6 on transient 5xx!
+      // BUG-M3-01 fixed: the original 401 is still surfaced to raw Dio callers, but it is
+      // tagged as a transient refresh failure so bootstrap() keeps tokens (see
+      // m3_qa_fixes_test.dart for full bootstrap() coverage).
       expect(prefs.getString('anybot_server_url'), 'http://127.0.0.1:9');
     });
 
@@ -168,8 +169,8 @@ void main() {
         thrownStatus = e.response?.statusCode;
       }
       expect(thrownStatus, 403);
-      // Documents BUG-M3-02: replayDio has no interceptor so onAdminForbidden stays false.
-      expect(adminForbiddenFired, isFalse);
+      // BUG-M3-02 fixed: the replayed 403 on /api/v1/admin/* fires onAdminForbidden.
+      expect(adminForbiddenFired, isTrue);
     });
   });
 

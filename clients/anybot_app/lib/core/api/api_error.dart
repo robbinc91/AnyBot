@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 
+import 'api_client.dart';
+
 /// Structured error returned by the AnyBot backend or transport layer.
 class ApiException implements Exception {
   const ApiException({
@@ -7,6 +9,7 @@ class ApiException implements Exception {
     this.statusCode,
     this.code,
     this.isNetworkError = false,
+    this.isTransientRefreshError = false,
   });
 
   final String message;
@@ -14,12 +17,18 @@ class ApiException implements Exception {
   final String? code;
   final bool isNetworkError;
 
+  /// True when the request got 401 but the token refresh failed transiently
+  /// (network/timeout/5xx), so stored tokens were preserved (§15.4 #6).
+  final bool isTransientRefreshError;
+
   bool get isUnauthorized => statusCode == 401;
   bool get isForbidden => statusCode == 403;
   bool get isNotFound => statusCode == 404;
   bool get isConflict => statusCode == 409;
 
   factory ApiException.fromDioException(DioException err) {
+    final transientRefresh =
+        err.requestOptions.extra[refreshTransientErrorKey] == true;
     final res = err.response;
     if (res != null) {
       final data = res.data;
@@ -51,6 +60,7 @@ class ApiException implements Exception {
         message: message,
         statusCode: res.statusCode,
         code: code,
+        isTransientRefreshError: transientRefresh,
       );
     }
 

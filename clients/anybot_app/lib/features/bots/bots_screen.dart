@@ -509,6 +509,7 @@ class _BotEditorDialogState extends ConsumerState<_BotEditorDialog> {
     );
     final repo = ref.read(botsRepositoryProvider);
     final modelText = _modelCtrl.text.trim();
+    final descText = _descCtrl.text.trim();
     try {
       if (widget.existing == null) {
         await repo.createBot(
@@ -526,11 +527,14 @@ class _BotEditorDialogState extends ConsumerState<_BotEditorDialog> {
         await repo.updateBot(
           widget.existing!.id,
           name: _nameCtrl.text.trim(),
-          description: _descCtrl.text.trim(),
+          description: descText.isEmpty ? null : descText,
+          clearDescription: descText.isEmpty,
           avatarIcon: _avatarIcon,
           systemPrompt: _promptCtrl.text,
           providerId: _providerId,
+          clearProviderId: _providerId == null,
           modelId: modelText.isEmpty ? null : modelText,
+          clearModelId: modelText.isEmpty,
           temperature: _temperature,
           enabledTools: tools,
           executionPolicy: _executionPolicy,
