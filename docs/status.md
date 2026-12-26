@@ -1,4 +1,4 @@
-# Project Status — Agent Hub
+# Project Status — AnyBot
 
 **Current Phase:** Requirements complete — ready for Architecture & Task Breakdown  
 **Last Updated:** 2026-12-25

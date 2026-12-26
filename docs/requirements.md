@@ -1,6 +1,6 @@
-# Agent Hub — Product Requirements Document
+# AnyBot — Product Requirements Document
 
-**Project:** `agent-hub` (working title; renameable)  
+**Project:** `anybot` (working title; renameable)  
 **Target Deployment:** Self-hosted Linux server via Docker / Docker Compose  
 **Clients:** Installable Progressive Web App (PWA) first (mobile + desktop responsive), followed by Native Android app, then Native Windows desktop app  
 **Users:** Multi-user (Admin + Standard Users with strict data and workspace isolation)  
