@@ -35,7 +35,7 @@ KEY_SANDBOX_TIMEOUT_SECONDS = "sandbox_timeout_seconds"
 KEY_MEMORY_INJECTION_BUDGET = "memory_injection_budget"
 KEY_APPROVAL_TIMEOUT_SECONDS = "approval_timeout_seconds"
 
-WEB_SEARCH_BACKENDS = ("searxng", "brave", "tavily", "serper")
+WEB_SEARCH_BACKENDS = ("none", "searxng", "brave", "tavily", "serper")
 # Deterministic UUID bound to AAD when encrypting app_settings web search key.
 WEB_SEARCH_KEY_AAD_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
 

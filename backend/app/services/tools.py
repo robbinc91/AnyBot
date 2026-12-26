@@ -14,7 +14,7 @@ from app.services.settings import get_sandbox_limits
 from app.services.web_tools import run_web_fetch, run_web_search
 
 ToolRisk = Literal["read", "write", "exec", "network"]
-ToolCategory = Literal["memory", "shell", "web_search", "mcp"]
+ToolCategory = Literal["memory", "shell", "web_search", "routine", "mcp"]
 
 
 @dataclass
@@ -339,6 +339,147 @@ async def _handle_file_list(ctx: ToolContext, args: dict[str, Any]) -> ToolExecu
     return ToolExecutionOutput(status="done", output=res)
 
 
+# ---- Routine tools (AC-10.1, §14) -------------------------------------------
+
+
+async def _handle_routine_create(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    from sqlalchemy import select as sa_select
+
+    from app.core.errors import AppError
+    from app.db.models import User
+    from app.schemas.routines import RoutineCreateRequest
+    from app.services.routines import create_routine, to_routine_out
+
+    if ctx.bot_id is None and not args.get("bot_id"):
+        return ToolExecutionOutput(
+            status="error", output=None, error="bot_id is required to create a routine."
+        )
+    try:
+        bot_id = uuid.UUID(str(args["bot_id"])) if args.get("bot_id") else ctx.bot_id
+        if bot_id is None:
+            return ToolExecutionOutput(
+                status="error", output=None, error="bot_id is required to create a routine."
+            )
+        conv_id = uuid.UUID(str(args["conversation_id"])) if args.get("conversation_id") else None
+        tz_val = str(args.get("timezone") or "").strip()
+        if not tz_val:
+            u = (
+                await ctx.db.execute(sa_select(User).where(User.id == ctx.user_id))
+            ).scalar_one_or_none()
+            tz_val = u.timezone if u and u.timezone else "UTC"
+        payload = RoutineCreateRequest(
+            bot_id=bot_id,
+            name=str(args.get("name") or "").strip(),
+            prompt=str(args.get("prompt") or "").strip(),
+            schedule_type=str(args.get("schedule_type") or "").strip(),  # type: ignore[arg-type]
+            schedule_expr=str(args.get("schedule_expr") or "").strip(),
+            timezone=tz_val,
+            delivery_mode=str(args.get("delivery_mode") or "dedicated").strip(),  # type: ignore[arg-type]
+            conversation_id=conv_id,
+        )
+        routine = await create_routine(ctx.db, user_id=ctx.user_id, payload=payload)
+        return ToolExecutionOutput(
+            status="done",
+            output=to_routine_out(routine).model_dump(mode="json"),
+        )
+    except (AppError, ValueError) as exc:
+        msg = exc.message if isinstance(exc, AppError) else str(exc)
+        return ToolExecutionOutput(status="error", output=None, error=msg)
+
+
+async def _handle_routine_list(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    from sqlalchemy import select as sa_select
+
+    from app.db.models import User
+    from app.services.routines import list_routines
+
+    user = (
+        await ctx.db.execute(sa_select(User).where(User.id == ctx.user_id))
+    ).scalar_one_or_none()
+    if user is None:
+        return ToolExecutionOutput(status="error", output=None, error="User not found.")
+
+    bot_filter: uuid.UUID | None = None
+    if args.get("bot_id"):
+        try:
+            bot_filter = uuid.UUID(str(args["bot_id"]))
+        except (TypeError, ValueError):
+            return ToolExecutionOutput(status="error", output=None, error="Invalid bot_id UUID.")
+    status_filter = args.get("status") if args.get("status") in ("active", "paused") else None
+    items = await list_routines(ctx.db, user=user, bot_id=bot_filter, status_filter=status_filter)
+    return ToolExecutionOutput(
+        status="done",
+        output={"routines": [r.model_dump(mode="json") for r in items]},
+    )
+
+
+async def _handle_routine_update(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    from sqlalchemy import select as sa_select
+
+    from app.core.errors import AppError
+    from app.db.models import User
+    from app.schemas.routines import RoutineUpdateRequest
+    from app.services.routines import get_routine_out, update_routine
+
+    raw_id = args.get("routine_id")
+    if not raw_id:
+        return ToolExecutionOutput(status="error", output=None, error="routine_id is required.")
+    try:
+        routine_id = uuid.UUID(str(raw_id))
+        user = (
+            await ctx.db.execute(sa_select(User).where(User.id == ctx.user_id))
+        ).scalar_one_or_none()
+        if user is None:
+            return ToolExecutionOutput(status="error", output=None, error="User not found.")
+        update_data: dict[str, Any] = {}
+        for key in (
+            "name",
+            "prompt",
+            "schedule_type",
+            "schedule_expr",
+            "timezone",
+            "delivery_mode",
+            "is_paused",
+        ):
+            if key in args and args[key] is not None:
+                update_data[key] = args[key]
+        if "conversation_id" in args:
+            update_data["conversation_id"] = (
+                uuid.UUID(str(args["conversation_id"])) if args["conversation_id"] else None
+            )
+        payload = RoutineUpdateRequest(**update_data)
+        await update_routine(ctx.db, routine_id=routine_id, user=user, payload=payload)
+        out = await get_routine_out(ctx.db, routine_id=routine_id, user=user)
+        return ToolExecutionOutput(status="done", output=out.model_dump(mode="json"))
+    except (AppError, ValueError) as exc:
+        msg = exc.message if isinstance(exc, AppError) else str(exc)
+        return ToolExecutionOutput(status="error", output=None, error=msg)
+
+
+async def _handle_routine_delete(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    from sqlalchemy import select as sa_select
+
+    from app.core.errors import AppError
+    from app.db.models import User
+    from app.services.routines import delete_routine
+
+    raw_id = args.get("routine_id")
+    if not raw_id:
+        return ToolExecutionOutput(status="error", output=None, error="routine_id is required.")
+    try:
+        routine_id = uuid.UUID(str(raw_id))
+        user = (
+            await ctx.db.execute(sa_select(User).where(User.id == ctx.user_id))
+        ).scalar_one_or_none()
+        if user is None:
+            return ToolExecutionOutput(status="error", output=None, error="User not found.")
+        await delete_routine(ctx.db, routine_id=routine_id, user=user)
+        return ToolExecutionOutput(status="done", output={"deleted": True, "id": str(routine_id)})
+    except (AppError, ValueError) as exc:
+        msg = exc.message if isinstance(exc, AppError) else str(exc)
+        return ToolExecutionOutput(status="error", output=None, error=msg)
+
+
 BUILTIN_TOOLS: dict[str, ToolSpec] = {
     "memory_save": ToolSpec(
         name="memory_save",
@@ -466,6 +607,83 @@ BUILTIN_TOOLS: dict[str, ToolSpec] = {
         category="shell",
         handler=_handle_file_write,
     ),
+    "routine_create": ToolSpec(
+        name="routine_create",
+        description="Create a scheduled recurring or one-off routine for this bot.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Short routine name."},
+                "prompt": {"type": "string", "description": "Prompt executed on schedule."},
+                "schedule_type": {
+                    "type": "string",
+                    "enum": ["cron", "interval", "once"],
+                },
+                "schedule_expr": {
+                    "type": "string",
+                    "description": "5-field cron, interval (e.g. '3600' or '1h'), or ISO datetime.",
+                },
+                "timezone": {"type": "string", "description": "IANA timezone (default user tz)."},
+                "delivery_mode": {"type": "string", "enum": ["dedicated", "existing"]},
+                "conversation_id": {
+                    "type": "string",
+                    "description": "Optional target thread UUID.",
+                },
+            },
+            "required": ["name", "prompt", "schedule_type", "schedule_expr"],
+        },
+        risk="write",
+        category="routine",
+        handler=_handle_routine_create,
+    ),
+    "routine_list": ToolSpec(
+        name="routine_list",
+        description="List the current user's scheduled routines.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "bot_id": {"type": "string", "description": "Optional bot UUID filter."},
+                "status": {"type": "string", "enum": ["active", "paused"]},
+            },
+        },
+        risk="read",
+        category="routine",
+        handler=_handle_routine_list,
+    ),
+    "routine_update": ToolSpec(
+        name="routine_update",
+        description="Update, pause, or resume a scheduled routine by UUID.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "routine_id": {"type": "string", "description": "UUID of the routine."},
+                "name": {"type": "string"},
+                "prompt": {"type": "string"},
+                "schedule_type": {"type": "string", "enum": ["cron", "interval", "once"]},
+                "schedule_expr": {"type": "string"},
+                "timezone": {"type": "string"},
+                "is_paused": {"type": "boolean"},
+            },
+            "required": ["routine_id"],
+        },
+        risk="write",
+        category="routine",
+        handler=_handle_routine_update,
+    ),
+    "routine_delete": ToolSpec(
+        name="routine_delete",
+        description="Delete a scheduled routine by UUID.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "routine_id": {"type": "string", "description": "UUID of the routine."},
+            },
+            "required": ["routine_id"],
+        },
+        risk="write",
+        category="routine",
+        handler=_handle_routine_delete,
+    ),
     "file_list": ToolSpec(
         name="file_list",
         description="List files and directories inside the user's workspace.",
@@ -492,6 +710,8 @@ def get_enabled_tools_for_bot(enabled_tools: dict[str, Any] | None) -> list[Tool
         elif spec.category == "shell" and cfg.get("shell"):
             specs.append(spec)
         elif spec.category == "web_search" and cfg.get("web_search"):
+            specs.append(spec)
+        elif spec.category == "routine":
             specs.append(spec)
     return specs
 

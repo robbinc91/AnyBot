@@ -18,7 +18,9 @@ from app.db.base import Base
 from app.db.session import configure_db, dispose_engine
 from app.main import create_app
 from app.services.chat import wait_for_all_streams
+from app.services.mcp_client import set_mcp_resolver_override, set_mcp_transport_override
 from app.services.providers import clear_models_cache, set_transport_override
+from app.services.routines import wait_for_all_routine_runs
 
 TEST_JWT_SECRET = "test-jwt-secret-key-at-least-32-bytes-long!"
 TEST_MASTER_KEY_BYTES = b"\x01" * 32
@@ -50,6 +52,7 @@ def test_settings(tmp_path: Path) -> Settings:
         provider_models_cache_ttl_seconds=60,
         uploads_dir=str(tmp_path / "uploads"),
         workspaces_dir=str(tmp_path / "workspaces"),
+        scheduler_enabled=False,
     )
 
 
@@ -101,6 +104,9 @@ async def app_instance(test_settings: Settings, fake_redis, monkeypatch: pytest.
     app.dependency_overrides.clear()
     clear_models_cache()
     set_transport_override(None)
+    set_mcp_transport_override(None)
+    set_mcp_resolver_override(None)
+    await wait_for_all_routine_runs()
     await wait_for_all_streams()
     await dispose_engine()
 

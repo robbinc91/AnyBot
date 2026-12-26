@@ -34,6 +34,7 @@ from app.services.llm.types import (
     Usage,
 )
 from app.services.llm.vision import supports_vision
+from app.services.mcp import build_mcp_tool_specs_for_bot
 from app.services.memory import build_memory_context
 from app.services.providers import create_adapter_for_provider, get_visible_provider
 from app.services.settings import (
@@ -1029,6 +1030,11 @@ async def start_chat_stream(
 
     enabled_tools_cfg = bot.enabled_tools if bot is not None else {}
     enabled_tool_specs = get_enabled_tools_for_bot(enabled_tools_cfg)
+    mcp_tool_specs = await build_mcp_tool_specs_for_bot(
+        db, user=user, enabled_tools_cfg=enabled_tools_cfg, settings=settings
+    )
+    if mcp_tool_specs:
+        enabled_tool_specs = [*enabled_tool_specs, *mcp_tool_specs]
     execution_policy = bot.execution_policy if bot is not None else "safe_reads_auto"
 
     # Auto-inject relevant memories when enabled on the bot (AC-7.3, §14 ruling #6).
@@ -1250,3 +1256,146 @@ async def attach_conversation_stream(
         )
 
     return _replay_completed()
+
+
+async def run_headless_chat_turn(
+    db: AsyncSession,
+    *,
+    user: User,
+    bot: Bot,
+    conversation: Conversation,
+    prompt: str,
+    settings: Settings,
+) -> tuple[Message | None, str | None]:
+    """Execute one non-interactive agent turn for scheduled routines (headless_routine=True)."""
+    now = utcnow()
+    user_seq = await _next_seq(db, conversation.id)
+    user_msg = Message(
+        id=uuid.uuid4(),
+        conversation_id=conversation.id,
+        user_id=user.id,
+        role="user",
+        content=prompt,
+        status="complete",
+        tool_calls=[],
+        seq=user_seq,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(user_msg)
+    await db.flush()
+
+    conversation.last_message_at = now
+    conversation.updated_at = now
+
+    provider, model_id, resolve_err = await _resolve_provider_and_model(
+        db, conv=conversation, bot=bot, user=user
+    )
+    assistant_msg = Message(
+        id=uuid.uuid4(),
+        conversation_id=conversation.id,
+        user_id=user.id,
+        role="assistant",
+        content="",
+        status="error" if resolve_err else "streaming",
+        tool_calls=[],
+        provider_id=provider.id if provider else None,
+        model_id=model_id,
+        error=resolve_err,
+        seq=user_seq + 1,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(assistant_msg)
+    await db.commit()
+    await db.refresh(assistant_msg)
+
+    if resolve_err or provider is None or model_id is None:
+        return assistant_msg, resolve_err or "No LLM provider is configured."
+
+    try:
+        adapter = await create_adapter_for_provider(
+            db, provider=provider, user=user, settings=settings
+        )
+    except DecryptionError:
+        err_msg = "Stored provider credentials could not be decrypted."
+        await _persist_message_state(
+            message_id=assistant_msg.id,
+            conversation_id=conversation.id,
+            content="",
+            status="error",
+            error=err_msg,
+            update_last_message_at=True,
+        )
+        await db.refresh(assistant_msg)
+        return assistant_msg, err_msg
+
+    hist_res = await db.execute(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation.id,
+            Message.user_id == user.id,
+            Message.seq <= user_msg.seq,
+        )
+        .order_by(Message.seq.asc())
+    )
+    history = list(hist_res.scalars().all())
+    chat_messages, notices = _build_llm_messages(
+        bot=bot,
+        history=history,
+        files_by_msg={},
+        provider=provider,
+        model_id=model_id,
+        settings=settings,
+    )
+
+    enabled_tools_cfg = bot.enabled_tools if bot is not None else {}
+    enabled_tool_specs = get_enabled_tools_for_bot(enabled_tools_cfg)
+    mcp_tool_specs = await build_mcp_tool_specs_for_bot(
+        db, user=user, enabled_tools_cfg=enabled_tools_cfg, settings=settings
+    )
+    if mcp_tool_specs:
+        enabled_tool_specs = [*enabled_tool_specs, *mcp_tool_specs]
+    execution_policy = bot.execution_policy if bot is not None else "safe_reads_auto"
+
+    if enabled_tools_cfg.get("memory"):
+        mem_budget = await get_memory_injection_budget(db, settings)
+        mem_ctx = await build_memory_context(
+            db,
+            user_id=user.id,
+            bot_id=bot.id,
+            query=prompt,
+            budget_chars=mem_budget,
+            max_items=settings.memory_injection_max_items,
+        )
+        if mem_ctx:
+            insert_idx = 1 if chat_messages and chat_messages[0].role == "system" else 0
+            chat_messages.insert(insert_idx, ChatMessage(role="system", content=mem_ctx))
+
+    chat_request = ChatRequest(
+        model=model_id,
+        messages=chat_messages,
+        temperature=bot.temperature,
+    )
+    stream = ActiveStream(
+        conversation_id=conversation.id,
+        message_id=assistant_msg.id,
+        user_message_id=user_msg.id,
+        user_id=user.id,
+        provider_id=provider.id,
+        model_id=model_id,
+        created_at=assistant_msg.created_at,
+        notices=notices,
+    )
+    await _run_streaming_task(
+        stream=stream,
+        adapter=adapter,
+        chat_request=chat_request,
+        settings=settings,
+        bot_id=bot.id,
+        enabled_tool_specs=enabled_tool_specs,
+        execution_policy=execution_policy,
+        headless_routine=True,
+    )
+    await db.refresh(assistant_msg)
+    return assistant_msg, assistant_msg.error

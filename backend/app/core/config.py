@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     web_fetch_max_bytes: int = Field(default=2_000_000, ge=1024)
     web_fetch_max_output_chars: int = Field(default=50_000, ge=1000)
 
+    # Milestone 2: Scheduled routines & MCP
+    scheduler_enabled: bool = True
+    scheduler_poll_seconds: float = Field(default=30.0, gt=0)
+    mcp_timeout_seconds: float = Field(default=20.0, gt=0)
+    mcp_allow_private_urls: bool = False
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

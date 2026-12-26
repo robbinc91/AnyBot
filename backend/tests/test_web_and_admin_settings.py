@@ -210,3 +210,36 @@ def test_html_to_markdown_helper():
     assert title == "T"
     assert "## Sub" in md
     assert "- One" in md and "- Two" in md
+
+
+@pytest.mark.asyncio
+async def test_web_search_backend_none_disables_search(
+    client: AsyncClient, db_session: AsyncSession
+):
+    admin = await setup_admin(client)
+    headers = {"Authorization": f"Bearer {admin['access_token']}"}
+    resp = await client.patch(
+        "/api/v1/admin/settings",
+        headers=headers,
+        json={"web_search_backend": "none"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["web_search_backend"] == "none"
+
+    # Must not attempt any outbound HTTP request when disabled
+    called = False
+
+    def _fail(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        raise AssertionError("Should not call search backend when disabled")
+
+    set_web_transport_override(httpx.MockTransport(_fail))
+    try:
+        result = await run_web_search(db_session, get_settings(), query="anybot")
+        assert result["backend"] == "none"
+        assert result["disabled"] is True
+        assert result["results"] == []
+        assert not called
+    finally:
+        set_web_transport_override(None)

@@ -10,8 +10,10 @@ from app.api.v1 import (
     conversations,
     files,
     health,
+    mcp,
     memories,
     providers,
+    routines,
     users,
 )
 
@@ -26,3 +28,5 @@ api_router.include_router(conversations.router)
 api_router.include_router(files.router)
 api_router.include_router(memories.router)
 api_router.include_router(approvals.router)
+api_router.include_router(routines.router)
+api_router.include_router(mcp.router)
