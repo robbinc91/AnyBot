@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Milestone 2 COMPLETE (QA PASS, signed off, tagged `v0.2.0-m2`) — ready to push to GitHub and start Milestone 3 (Native Clients)
+**Current Phase:** Milestone 3 IN PROGRESS (Native Clients: Flutter Android APK first, then Windows Desktop) — Milestone 4 (Multi-Bot Collaboration) queued next
 **Last Updated:** 2026-12-26
 
 ## Completed
@@ -30,8 +30,19 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 | M2-FE-1 | `frontend/m2-agentic-ui` | Frontend Engineer | `/memories`, `/routines`, `/mcp`, live SSE tool-call & Approve/Deny cards with output download, bot tool/policy controls, Admin M2 settings. AC-7.4, AC-8.4, AC-10.1, AC-11.2 | Done (merged `e74042c`) |
 | M2-QA-1 | `qa/m2-test-plan`, `qa/m2-test-suite`, `qa/m2-reverify` | QA Engineer | 285-case M2 test plan (`docs/test-plan-m2.md`), live Postgres 16 Compose + sandbox/SSRF/MCP/E2E suite (`docs/qa-report-m2.md`), M1 regression gate. | Done — PASS (merged `ad3d9c8`, `23716c2`, `9b2c3c4`) |
 
-## Milestone 3 — Native Clients (P1): Planned
-- Flutter Android app (APK), then Windows desktop (MSIX/EXE), same `/api/v1` contract. AC-12.1–12.3
+## Milestone 3 — Native Clients (P1): Tasks
+
+| Task ID | Branch | Owner | Scope / ACs | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| M3-PM-1 | `pm/m3-requirements` | Product Manager | Expanded §4.12 (`AC-12.1`–`AC-12.14`) and promoted Multi-Bot Collaboration to Milestone 4. | Done (merged) |
+| M3-BE-AUDIT | `main` | Backend Engineer | Verified cookie-less `/api/v1` auth, JSON `refresh_token`, SSE, files (`/content`), and `/approvals` readiness (zero gaps). | Done |
+| M3-DEVOPS-1 | `devops/m3-flutter-ci` | DevOps Engineer | Install Flutter + JDK 17 + Android SDK on box; add Flutter CI (`analyze`, `test`, Android APK on `ubuntu-latest`, Windows EXE/MSIX on `windows-latest`), Makefile targets, `clients/README.md`. AC-12.12, AC-12.14 | In Progress |
+| M3-FE-1 | `frontend/m3-flutter-core-chat` | Frontend Engineer | Flutter app scaffold (`clients/anybot_app/`), server URL + health probe, OS secure storage + single-flight JSON refresh rotation, auth + `must_change_password`, SSE streaming + Stop + re-attach + reconnect banner, Markdown/code copy, files/vision, live tool-call & Approve/Deny cards, Android mobile UX + LAN cleartext + Share target. AC-12.1–12.5, AC-12.7–12.8, AC-12.11–12.12 | Pending (waiting on Flutter SDK) |
+| M3-FE-2 | `frontend/m3-flutter-parity-windows` | Frontend Engineer | Full M1+M2 management screens (Bots, Providers + Test Connection, Memories, Routines + run history, MCP, Admin panel) + Windows desktop adaptive multi-pane layout, drag-and-drop, keyboard shortcuts, and Windows packaging config. AC-12.6, AC-12.9–12.10, AC-12.13–12.14 | Pending (after M3-FE-1) |
+| M3-QA-1 | `qa/m3-test-plan`, `qa/m3-test-suite` | QA Engineer | M3 test plan (`docs/test-plan-m3.md`) mapped to `AC-12.1`–`AC-12.14`, Flutter unit/widget/integration tests against live Docker Compose backend, Android APK build & verification, Windows CI workflow review, final M3 pass/fail verdict. | Phase 1 Starting |
+
+## Milestone 4 — Multi-Bot Collaboration (P1): Queued Next
+- Direct 1:1 bot-to-bot messaging/delegation tool + multi-bot group chat rooms with strict per-user tenant isolation (detailed `AC-13.x` to be finalized before M4 kickoff).
 
 ## Milestones
 - **Milestone 1 (P0):** Core Platform & PWA MVP (Auth, Multi-user, Cloud+Local LLMs, Custom Bots, Streaming Chat, File Uploads, Docker, PWA) — **DONE (QA PASS, 2026-12-26)**

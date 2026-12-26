@@ -726,3 +726,37 @@ Decided by the Tech Lead after QA's M1 test-plan review. Where a ruling differs 
 10. **Routine tools & edge cases:** Bot tools are `routine_create`, `routine_list`, `routine_update`, `routine_delete`. Manual `POST /api/v1/routines/{id}/run` executes even when `is_paused = true` (leaving it paused). Routines owned by inactive users (`is_active = false`) are skipped by the scheduler.
 11. **MCP granularity & shared servers:** Per-bot enablement is server-level via `enabled_tools.mcp_server_ids`. Admin-created `scope = 'shared'` servers are visible (read-only) to all users. Admin-gated `stdio` MCP runs inside `anybot-sandbox`.
 12. **Search keys & `web_fetch` SSRF:** Search API keys are AES-256-GCM encrypted in `app_settings` (returning only a masked hint). `web_fetch` strictly blocks loopback, RFC1918, link-local (`169.254.169.254`), and IPv6 ULA/link-local/mapped addresses for all users, including Admins.
+---
+
+## 15. Milestone 3 — Native Clients Architecture & Rulings (Android First, Then Windows)
+
+Single Flutter codebase in `clients/anybot_app/` targeting Android first (installable APK) and Windows desktop second (EXE installer + MSIX via CI), consuming the exact `/api/v1` REST + SSE backend contract verified in `M3-BE-AUDIT` (zero backend changes required).
+
+### 15.1 Verified Cookie-Less `/api/v1` Contract
+1. **Auth & Setup:** `GET /api/v1/health` (reachability probe) and `GET /api/v1/auth/setup-status` (detects first-time bootstrap vs login and whether self-registration is enabled). `POST /api/v1/auth/{setup,register,login,refresh,change-password}` all return `TokenResponse` (`access_token`, `refresh_token`, `token_type`, `expires_in`, `user`) in the JSON body.
+2. **Cookie-less Refresh & Logout:** `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout` accept `{"refresh_token": "..."}` in the JSON body with no cookies required.
+3. **Bearer-Only Endpoints:** Every authenticated endpoint uses `Authorization: Bearer <access_token>` exclusively:
+   - SSE stream: `POST /api/v1/conversations/{conversation_id}/messages` (`text/event-stream`), re-attach `GET /api/v1/conversations/{conversation_id}/stream?after_seq={n}`, stop `POST /api/v1/conversations/{conversation_id}/messages/{message_id}/stop`.
+   - Files: upload `POST /api/v1/files` (`multipart/form-data`), download `GET /api/v1/files/{file_id}/content` (optional `?download=true`).
+   - Tool approvals: `GET /api/v1/approvals`, `POST /api/v1/approvals/{approval_id}/approve`, `POST /api/v1/approvals/{approval_id}/deny`.
+
+### 15.2 Flutter App Structure & Key Packages (`clients/anybot_app/`)
+- **State management:** `flutter_riverpod` (`ProviderScope`, `AsyncNotifier` / `Notifier`).
+- **Routing & Guards:** `go_router` with redirects enforcing: (1) configured + reachable server URL -> (2) authenticated session -> (3) `must_change_password == false` (forces `/change-password` before any app route) -> (4) Admin-only `/admin` route guard.
+- **HTTP & Single-Flight Refresh:** `dio` with an auth interceptor that attaches `Authorization: Bearer <access_token>` and uses a single-flight `Completer` + separate un-intercepted `Dio` instance on `401` to call `POST /api/v1/auth/refresh`, persist the rotated `refresh_token`, and retry the failed request once. On refresh failure/revocation, clears tokens & in-memory state and routes to `/login`.
+- **SSE Client:** Dedicated `SseClient` over streamed HTTP (`dio` `ResponseType.stream` / `http.Client.send`) parsing UTF-8 `event:`/`data:` frames (`message_start`, `token`, `tool_call_start`, `tool_approval_required`, `tool_call_result`, `message_end`, `error`), supporting cancellation on Stop, `after_seq` re-attach on resume/foreground, and a visible reconnect/offline banner.
+- **Secure Storage:** `flutter_secure_storage` (Android Keystore / EncryptedSharedPreferences; Windows Credential Manager) stores `access_token` and `refresh_token`. Non-secret UI preferences (theme mode, last-used normalized `server_url`) use `shared_preferences`. Tokens are never logged or written to plaintext files. Logout and Switch Server revoke via `/auth/logout` (best-effort), wipe secure storage, and invalidate all Riverpod providers.
+- **Feature Modules (`lib/`):**
+  - `core/` (`api/`, `auth/`, `sse/`, `storage/`, `theme/`, `router/`, `connectivity/`)
+  - `features/server_setup/` (URL normalization, `/api/v1/health` + `/auth/setup-status` probe)
+  - `features/auth/` (Login, Bootstrap Admin Setup, Register, Forced Change Password)
+  - `features/chat/` (Conversations list/search, Streaming chat, Markdown + syntax-highlighted code blocks with copy button, per-chat provider/model override, attachments/vision preview, live expandable tool-call cards, Approve/Deny controls, truncated output download)
+  - `features/bots/`, `features/providers/`, `features/memories/`, `features/routines/`, `features/mcp/`, `features/admin/`
+
+### 15.3 Adaptive Layout & Platform Rulings
+1. **Breakpoint (`840dp`):** `< 840dp` renders mobile layout (Android phone: `NavigationDrawer`, bottom sheets for model picker/attachments, keyboard-safe composer); `>= 840dp` renders desktop multi-pane layout (Windows / tablet: persistent navigation rail + conversation sidebar + main chat pane + collapsible details panel).
+2. **Android Networking & Share Target:** `android/app/src/main/res/xml/network_security_config.xml` allows cleartext HTTP alongside HTTPS so self-hosted LAN/Tailscale URLs (`http://192.168.x.x:8080`) work out of the box. `AndroidManifest.xml` declares `INTERNET` permission and `ACTION_SEND` intent filters (`text/plain`, `image/*`, `*/*`) routed into the chat composer.
+3. **Windows Desktop UX:** Supports native file picker (`file_picker`), drag-and-drop file upload (`desktop_drop`), and keyboard shortcuts (`Ctrl+N` new chat, `Ctrl+K` quick switch/search, `Enter` send / `Shift+Enter` newline, `Esc` stop/dismiss).
+4. **Packaging & Signing:**
+   - **Android APK:** `flutter build apk --release` produces an installable APK. Signing reads `android/key.properties` or CI env vars (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) when provided, falling back cleanly to debug signing for local/unsigned CI builds (never committing keystores).
+   - **Windows Installer:** Built on GitHub Actions `windows-latest` (`flutter build windows --release`), packaged as a portable ZIP plus Inno Setup `.exe` installer and/or MSIX (`msix` package) uploaded as workflow artifacts.
