@@ -95,9 +95,7 @@ async def add_participant_endpoint(
     current_user: User = Depends(get_current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> RoomOut:
-    return await add_room_participant(
-        db, room_id=room_id, bot_id=payload.bot_id, user=current_user
-    )
+    return await add_room_participant(db, room_id=room_id, bot_id=payload.bot_id, user=current_user)
 
 
 @router.delete("/{room_id}/participants/{bot_id}", response_model=RoomOut)
@@ -107,9 +105,7 @@ async def remove_participant_endpoint(
     current_user: User = Depends(get_current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> RoomOut:
-    return await remove_room_participant(
-        db, room_id=room_id, bot_id=bot_id, user=current_user
-    )
+    return await remove_room_participant(db, room_id=room_id, bot_id=bot_id, user=current_user)
 
 
 @router.get("/{room_id}/messages", response_model=list[MessageOut])

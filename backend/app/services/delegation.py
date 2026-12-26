@@ -146,9 +146,7 @@ async def list_collaborator_bots_for_tool(ctx: ToolContext) -> ToolExecutionOutp
         )
 
     caller = (
-        await ctx.db.execute(
-            select(Bot).where(Bot.id == ctx.bot_id, Bot.user_id == ctx.user_id)
-        )
+        await ctx.db.execute(select(Bot).where(Bot.id == ctx.bot_id, Bot.user_id == ctx.user_id))
     ).scalar_one_or_none()
     if caller is None or not (caller.enabled_tools or {}).get("delegation"):
         return ToolExecutionOutput(
@@ -169,10 +167,7 @@ async def list_collaborator_bots_for_tool(ctx: ToolContext) -> ToolExecutionOutp
     return ToolExecutionOutput(
         status="done",
         output={
-            "bots": [
-                {"id": str(b.id), "name": b.name, "description": b.description}
-                for b in bots
-            ]
+            "bots": [{"id": str(b.id), "name": b.name, "description": b.description} for b in bots]
         },
     )
 
@@ -278,9 +273,7 @@ async def resolve_target_bot(
 
     if parsed_uuid is not None:
         target = (
-            await db.execute(
-                select(Bot).where(Bot.id == parsed_uuid, Bot.user_id == user_id)
-            )
+            await db.execute(select(Bot).where(Bot.id == parsed_uuid, Bot.user_id == user_id))
         ).scalar_one_or_none()
         if target is None:
             return None, "delegation_forbidden", "Target bot not found or not accessible.", None

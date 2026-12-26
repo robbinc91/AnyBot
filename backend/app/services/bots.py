@@ -45,9 +45,7 @@ async def _validate_enabled_tools(
             "invalid_delegation_allowlist",
         )
     if raw_ids:
-        res = await db.execute(
-            select(Bot.id).where(Bot.id.in_(raw_ids), Bot.user_id == user.id)
-        )
+        res = await db.execute(select(Bot.id).where(Bot.id.in_(raw_ids), Bot.user_id == user.id))
         found = set(res.scalars().all())
         if len(found) != len(raw_ids):
             raise AppError(
@@ -131,9 +129,7 @@ async def update_bot(
             "web_search": existing_cfg.get("web_search", False),
             "mcp_server_ids": list(existing_cfg.get("mcp_server_ids", [])),
             "delegation": existing_cfg.get("delegation", False),
-            "delegation_allowed_bot_ids": list(
-                existing_cfg.get("delegation_allowed_bot_ids", [])
-            ),
+            "delegation_allowed_bot_ids": list(existing_cfg.get("delegation_allowed_bot_ids", [])),
         }
         patch_dump = payload.enabled_tools.model_dump(mode="json")
         for key in patch_fields:

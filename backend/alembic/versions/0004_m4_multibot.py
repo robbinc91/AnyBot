@@ -305,8 +305,8 @@ def downgrade() -> None:
         op.drop_column("messages", "sender_bot_name")
         op.drop_column("messages", "sender_bot_id")
 
-        op.drop_constraint("ck_conversations_valid_max_bot_turns", "conversations", type_="check")
-        op.drop_constraint("ck_conversations_valid_routing_mode", "conversations", type_="check")
+        op.drop_constraint("valid_max_bot_turns", "conversations", type_="check")
+        op.drop_constraint("valid_routing_mode", "conversations", type_="check")
         op.drop_constraint(
             "fk_conversations_coordinator_bot_id_bots", "conversations", type_="foreignkey"
         )
@@ -328,9 +328,7 @@ def downgrade() -> None:
         with op.batch_alter_table("conversations") as batch_op:
             batch_op.drop_constraint("valid_max_bot_turns", type_="check")
             batch_op.drop_constraint("valid_routing_mode", type_="check")
-            batch_op.drop_constraint(
-                "fk_conversations_coordinator_bot_id_bots", type_="foreignkey"
-            )
+            batch_op.drop_constraint("fk_conversations_coordinator_bot_id_bots", type_="foreignkey")
             batch_op.drop_column("max_bot_turns")
             batch_op.drop_column("coordinator_bot_id")
             batch_op.drop_column("routing_mode")

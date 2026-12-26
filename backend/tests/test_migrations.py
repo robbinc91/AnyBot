@@ -183,3 +183,26 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
     assert '"NULL' not in bot_ddl
     for default_literal in re.findall(r"DEFAULT '([^']*)'", bot_ddl):
         assert "NULL" not in default_literal
+
+
+def test_alembic_postgres_0004_downgrade_constraint_names_match_upgrade(capsys, monkeypatch):
+    """BUG-M4-01 regression: PG downgrade of 0004 drops the constraints 0004 created."""
+    from app.core.config import get_settings
+
+    pg_url = "postgresql+asyncpg://anybot:ci@localhost:5432/anybot"
+    settings = get_settings()
+    monkeypatch.setattr(settings, "database_url", pg_url)
+    cfg = _alembic_config(pg_url)
+
+    command.upgrade(cfg, "0003_m2_routines_mcp_align:0004_m4_multibot", sql=True)
+    up_sql = capsys.readouterr().out
+    command.downgrade(cfg, "0004_m4_multibot:0003_m2_routines_mcp_align", sql=True)
+    down_sql = capsys.readouterr().out
+
+    added = set(re.findall(r"ALTER TABLE (\w+) ADD CONSTRAINT (\w+)", up_sql))
+    dropped = set(re.findall(r"ALTER TABLE (\w+) DROP CONSTRAINT (\w+)", down_sql))
+    assert ("conversations", "ck_conversations_valid_max_bot_turns") in added
+    assert ("conversations", "ck_conversations_valid_routing_mode") in added
+    assert dropped == added, f"dropped={sorted(dropped)} added={sorted(added)}"
+    assert "ck_conversations_ck_" not in down_sql
+    assert not re.search(r"ck_[a-z_]+_ck_", down_sql)

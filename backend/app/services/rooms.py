@@ -185,6 +185,8 @@ class ActiveRoomRun:
     run_id: uuid.UUID
     user_id: uuid.UUID
     settings: Settings
+    # Persisted user message that triggered this run; echoed as message_start.user_message_id.
+    user_message_id: uuid.UUID
     event_seq: int = 0
     events: list[tuple[int, str, dict[str, Any]]] = field(default_factory=list)
     subscribers: list[asyncio.Queue[RoomSSEItem]] = field(default_factory=list)
@@ -388,9 +390,7 @@ async def list_rooms(db: AsyncSession, *, user: User) -> list[RoomOut]:
         .scalars()
         .all()
     )
-    parts_map = await _load_room_participants(
-        db, room_ids=[r.id for r in rooms], user_id=user.id
-    )
+    parts_map = await _load_room_participants(db, room_ids=[r.id for r in rooms], user_id=user.id)
     return [_to_room_out(r, parts_map.get(r.id, [])) for r in rooms]
 
 
@@ -506,9 +506,7 @@ async def update_room(
         else room.routing_mode
     )
     new_coord = (
-        payload.coordinator_bot_id
-        if "coordinator_bot_id" in fields
-        else room.coordinator_bot_id
+        payload.coordinator_bot_id if "coordinator_bot_id" in fields else room.coordinator_bot_id
     )
 
     if "routing_mode" in fields or "coordinator_bot_id" in fields:
@@ -625,9 +623,7 @@ async def remove_room_participant(
             "min_participants_required",
         )
 
-    await db.execute(
-        delete(ConversationParticipant).where(ConversationParticipant.id == target.id)
-    )
+    await db.execute(delete(ConversationParticipant).where(ConversationParticipant.id == target.id))
     if room.coordinator_bot_id == bot_id:
         room.coordinator_bot_id = remaining[0].bot_id
     room.updated_at = utcnow()
@@ -702,7 +698,7 @@ def _build_room_system_instructions(
         f"You are participating in a multi-bot group chat room as '{current_bot_name}'. "
         f"Participants: {roster}. "
         "To invite another participant to respond after you, mention them with @BotName "
-        "(use @\"Bot Name\" for multi-word names). Messages from other bots appear prefixed "
+        '(use @"Bot Name" for multi-word names). Messages from other bots appear prefixed '
         "with [Bot Name]."
     )
     if room_instructions and room_instructions.strip():
@@ -755,9 +751,7 @@ async def _run_room_orchestrator(
                     await db.execute(select(User).where(User.id == run.user_id))
                 ).scalar_one_or_none()
                 room = (
-                    await db.execute(
-                        select(Conversation).where(Conversation.id == run.room_id)
-                    )
+                    await db.execute(select(Conversation).where(Conversation.id == run.room_id))
                 ).scalar_one_or_none()
                 bot = (
                     await db.execute(
@@ -814,6 +808,7 @@ async def _run_room_orchestrator(
                         {
                             "conversation_id": str(room.id),
                             "message_id": str(assistant_msg.id),
+                            "user_message_id": str(run.user_message_id),
                             "bot_id": str(bot.id),
                             "bot_name": bot.name,
                             "model_id": model_id,
@@ -973,7 +968,7 @@ async def _run_room_orchestrator(
             bot_stream = ActiveStream(
                 conversation_id=run.room_id,
                 message_id=assistant_msg_id,
-                user_message_id=assistant_msg_id,
+                user_message_id=run.user_message_id,
                 user_id=run.user_id,
                 provider_id=provider_id_val,
                 model_id=model_id,
@@ -1182,6 +1177,7 @@ async def start_room_message_stream(
         run_id=uuid.uuid4(),
         user_id=user.id,
         settings=settings,
+        user_message_id=user_msg.id,
     )
     replay, queue = run.subscribe(after_seq=0)
     _active_rooms[room.id] = run
@@ -1217,14 +1213,10 @@ async def stop_room_generation(
         await redis.set(room_stop_redis_key(room.id), "1", ex=ROOM_STOP_TTL_SECONDS)
         await redis.publish(room_stop_redis_key(room.id), "stop")
         if active is not None:
-            await redis.set(
-                room_run_stop_redis_key(active.run_id), "1", ex=ROOM_STOP_TTL_SECONDS
-            )
+            await redis.set(room_run_stop_redis_key(active.run_id), "1", ex=ROOM_STOP_TTL_SECONDS)
             if active.current_bot_stream is not None:
                 active_message_id = active.current_bot_stream.message_id
-                await redis.set(
-                    cancel_redis_key(active_message_id), "1", ex=ROOM_STOP_TTL_SECONDS
-                )
+                await redis.set(cancel_redis_key(active_message_id), "1", ex=ROOM_STOP_TTL_SECONDS)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Redis room stop publish skipped: %s", type(exc).__name__)
 
@@ -1287,6 +1279,28 @@ async def attach_room_stream(
     stmt = stmt.order_by(Message.seq.asc()).limit(50)
     msgs = list((await db.execute(stmt)).scalars().all())
 
+    # Map each assistant turn to the user message that triggered it (latest user
+    # message with a lower seq) so replayed message_start carries user_message_id.
+    user_rows = (
+        await db.execute(
+            select(Message.id, Message.seq)
+            .where(
+                Message.conversation_id == room_id,
+                Message.user_id == user.id,
+                Message.role == "user",
+            )
+            .order_by(Message.seq.asc())
+        )
+    ).all()
+
+    def _triggering_user_message_id(assistant_seq: int) -> str | None:
+        trigger: str | None = None
+        for user_msg_id, user_seq in user_rows:
+            if user_seq >= assistant_seq:
+                break
+            trigger = str(user_msg_id)
+        return trigger
+
     async def _replay_db():
         if not msgs:
             return
@@ -1300,6 +1314,7 @@ async def attach_room_stream(
                 {
                     "conversation_id": str(room_id),
                     "message_id": str(msg.id),
+                    "user_message_id": _triggering_user_message_id(msg.seq),
                     "bot_id": bot_id_str,
                     "bot_name": bot_name_val,
                     "model_id": msg.model_id,

@@ -793,9 +793,7 @@ async def _run_streaming_task(
                                     approval_conversation_id=(
                                         approval_conversation_id or stream.conversation_id
                                     ),
-                                    approval_message_id=(
-                                        approval_message_id or stream.message_id
-                                    ),
+                                    approval_message_id=(approval_message_id or stream.message_id),
                                     cancel_event=stream.cancel_event,
                                     extra={"delegation_timer": stream.delegation_timer},
                                 )
