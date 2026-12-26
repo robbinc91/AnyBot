@@ -1,0 +1,15 @@
+.git
+.github
+docs
+clients
+**/node_modules
+**/dist
+**/dev-dist
+**/coverage
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+.env
+.env.*
+!.env.example

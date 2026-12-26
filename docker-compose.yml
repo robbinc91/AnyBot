@@ -1,0 +1,113 @@
+# AnyBot self-hosted stack.
+# Usage: cp .env.example .env && docker compose up -d --build
+# Optional M2 search:  docker compose --profile search up -d
+name: anybot
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-anybot}
+      POSTGRES_USER: ${POSTGRES_USER:-anybot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks: [anybot]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Redis holds only ephemeral state (rate limits, cancel signals, pub/sub).
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [anybot]
+
+  backend:
+    build:
+      context: ./backend
+    image: anybot-backend:local
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-anybot}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-anybot}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      UPLOADS_DIR: ${UPLOADS_DIR:-/data/uploads}
+      WORKSPACES_DIR: ${WORKSPACES_DIR:-/data/workspaces}
+    volumes:
+      - uploads:/data/uploads
+      - workspaces:/data/workspaces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).status == 200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks: [anybot]
+
+  # Nginx entrypoint: builds the frontend bundle (multi-stage) and serves it,
+  # proxying /api/ to the backend. The only service that publishes a host port.
+  nginx:
+    build:
+      context: .
+      dockerfile: deploy/nginx/Dockerfile
+    image: anybot-nginx:local
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-${APP_PORT:-8080}}:80"
+    environment:
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-26214400}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-}
+      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks: [anybot]
+
+  # Milestone 2 (optional): self-hosted metasearch, enabled with --profile search.
+  searxng:
+    image: searxng/searxng:latest
+    profiles: ["search"]
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+      SEARXNG_BASE_URL: http://searxng:8080/
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    expose:
+      - "8080"
+    networks: [anybot]
+
+volumes:
+  pgdata:
+  uploads:
+  workspaces:
+
+networks:
+  anybot:
+    driver: bridge

@@ -1,0 +1,14 @@
+# Minimal SearXNG settings for the optional M2 search profile.
+# Mounted read-only at /etc/searxng/settings.yml by docker-compose.yml.
+use_default_settings: true
+
+server:
+  # Overridden by SEARXNG_SECRET in compose; internal-only service.
+  secret_key: "change-me"
+  limiter: false
+  image_proxy: false
+
+search:
+  formats:
+    - html
+    - json
