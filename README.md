@@ -66,7 +66,7 @@ Stop the stack (keeps volumes): `docker compose down`. **`docker compose down -v
 | `redis` | `redis:7-alpine` | internal | — (ephemeral) |
 | `searxng` | `searxng/searxng` (`profiles: ["search"]`) | internal | config from `deploy/searxng/` |
 
-Only Nginx publishes a host port. Nginx serves the PWA with SPA fallback and proxies `/api/` to `backend:8000`. For SSE streaming it sets `proxy_buffering off`, `proxy_cache off`, `X-Accel-Buffering: no`, HTTP/1.1 and 3600 s read/send timeouts. `client_max_body_size` is `MAX_UPLOAD_BYTES` rounded up to MiB plus 1 MiB (26m by default).
+Only Nginx publishes a host port. Nginx serves the PWA with SPA fallback and proxies `/api/` to `backend:8000`. For SSE streaming it sets `proxy_buffering off`, `proxy_cache off`, `X-Accel-Buffering: no`, HTTP/1.1 and 3600 s read/send timeouts. `client_max_body_size` is `MAX_UPLOAD_BYTES` rounded up to MiB plus 3 MiB (28m by default).
 
 The backend entrypoint runs `alembic upgrade head` when `alembic.ini` exists, then starts uvicorn.
 
@@ -87,7 +87,7 @@ See [`.env.example`](.env.example). Summary:
 | `ACCESS_TOKEN_TTL_MINUTES` / `REFRESH_TOKEN_TTL_DAYS` | `15` / `30` | Token lifetimes |
 | `AUTH_RATE_LIMIT_ATTEMPTS` / `AUTH_RATE_LIMIT_WINDOW_SECONDS` | `10` / `300` | Auth rate limit |
 | `ADMIN_EMAIL` / `ADMIN_USERNAME` / `ADMIN_PASSWORD` | empty | Optional first-admin seed |
-| `MAX_UPLOAD_BYTES` | `26214400` | Upload limit (25 MiB); Nginx allows this plus 1 MiB |
+| `MAX_UPLOAD_BYTES` | `26214400` | Upload limit (25 MiB); Nginx allows this plus 3 MiB (default 28m) |
 | `MAX_UPLOAD_MB` | unset | Optional Nginx-only alternative in MiB |
 | `UPLOADS_DIR` / `WORKSPACES_DIR` | `/data/uploads` / `/data/workspaces` | Storage paths |
 | `SEARXNG_URL`, `SEARCH_PROVIDER`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `SERPER_API_KEY` | — | M2 web search |
@@ -143,7 +143,7 @@ The stack serves plain HTTP. Terminate TLS with Caddy, Traefik, host Nginx or `t
 - **host Nginx:** in the `location /` that proxies to AnyBot set `proxy_http_version 1.1;`, `proxy_buffering off;`, `proxy_cache off;`, `proxy_read_timeout 3600s;`, `proxy_set_header Connection '';` and forward `X-Forwarded-For` / `X-Forwarded-Proto`.
 - **Tailscale Serve:** `tailscale serve --bg 8080`.
 
-Also make sure the outer proxy allows request bodies of at least `client_max_body_size` (26m by default).
+Also make sure the outer proxy allows request bodies of at least `client_max_body_size` (28m by default).
 
 ## Backups
 

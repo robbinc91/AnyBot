@@ -107,7 +107,7 @@ ASCII view:
 
 | Component | Technology | Responsibility | Milestone |
 | :--- | :--- | :--- | :--- |
-| **Reverse proxy / entrypoint** | **Nginx** (alpine image) | Serves the built PWA static bundle with SPA fallback; proxies `/api/v1/*` to FastAPI with `proxy_buffering off`, response header `X-Accel-Buffering: no`, `proxy_http_version 1.1`, long `proxy_read_timeout`/`proxy_send_timeout` (3600s) for SSE, `client_max_body_size 26m` (upload limit + overhead). Publishes host port (default `8080`). TLS-ready: serves plain HTTP internally and sits behind Caddy / Traefik / Tailscale Serve / host Nginx, which terminate TLS. Forwards `X-Forwarded-For` / `X-Forwarded-Proto`. | M1 |
+| **Reverse proxy / entrypoint** | **Nginx** (alpine image) | Serves the built PWA static bundle with SPA fallback; proxies `/api/v1/*` to FastAPI with `proxy_buffering off`, response header `X-Accel-Buffering: no`, `proxy_http_version 1.1`, long `proxy_read_timeout`/`proxy_send_timeout` (3600s) for SSE, `client_max_body_size 28m` (upload limit + overhead). Publishes host port (default `8080`). TLS-ready: serves plain HTTP internally and sits behind Caddy / Traefik / Tailscale Serve / host Nginx, which terminate TLS. Forwards `X-Forwarded-For` / `X-Forwarded-Proto`. | M1 |
 | **Backend API & Agent Runtime** | **Python 3.12 + FastAPI** (uvicorn), async, **Pydantic v2**, OpenAPI at `/api/v1/openapi.json` (Swagger UI `/api/v1/docs`), **SQLAlchemy 2.0 async** (asyncpg) + **Alembic** | REST endpoints, auth, tenant scoping, chat orchestration, SSE streaming, provider adapters, file handling; in M2 the tool loop, approvals, memory, scheduler and MCP client. | M1/M2 |
 | **Database** | **PostgreSQL 16** (`pgvector/pgvector:pg16`) | Relational data, JSONB tool calls/metadata, advisory locks (setup race, routine overlap), M2 semantic memory (`vector`) + full-text search (`tsvector`). | M1/M2 |
 | **Cache & stream control** | **Redis 7** | Auth rate limiting (sliding window), SSE cancellation signals for `POST .../stop` (key + pub/sub), M2 tool-approval pause/resume pub/sub, short-lived caches (model lists, MCP tool schemas). | M1/M2 |
@@ -543,7 +543,7 @@ location /api/ {
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
     add_header X-Accel-Buffering no;
-    client_max_body_size 26m;
+    client_max_body_size 28m;
 }
 location / {
     root /usr/share/nginx/html;
@@ -697,3 +697,15 @@ SANDBOX_TIMEOUT_SECONDS=60
 1. Embedding model for memory (M2): use a configured provider embedding model; fall back to full-text search if none is configured.
 2. Whether the M2 scheduler runs in-process (leader-elected) or as a separate container — decide at M2 kickoff.
 3. Android release signing keys and Windows code signing are the user's to provide at M3.
+
+---
+
+## 13. Clarifications & Edge-Case Rulings (M1)
+
+Decided by the Tech Lead after QA's M1 test-plan review. Where a ruling differs from an earlier section, the ruling wins.
+
+1. **AC-4.4 & AC-5.3 (M1 sign-off):** QA-seeded `messages.tool_calls` JSONB rows and seeded tool-generated file rows satisfy M1 sign-off; live tool execution ships in M2. Per §4.1, a tool-generated file is `kind = 'generated'` with `source = 'tool'` (`source` is `upload` | `tool`), which is what the QA plan seeds.
+2. **AC-3.3 (Bot deletion):** Omitting `?conversations=` defaults to `archive` (valid values: `archive` | `delete`; anything else returns `422`). Deleting the default bot is allowed and it is not auto-recreated. Archived conversations remain readable.
+3. **Auth (`must_change_password` & PWA refresh tokens):** M1 uses direct Admin user creation (no SMTP invites). When `must_change_password = true`, `GET /api/v1/auth/me` exposes it and every non-auth endpoint returns `403` (`{"code": "password_change_required"}`) until `POST /api/v1/auth/change-password` clears it. The PWA stores the refresh token in an `httpOnly; SameSite=Lax; Path=/api/v1/auth` cookie (this supersedes the JSON-body-only statement in §5.1 for the PWA). `/auth/refresh` and `/auth/logout` also accept the refresh token in the JSON body as a fallback for M3 native clients.
+4. **Rate limiting & SSRF:** Nginx sets `X-Real-IP $remote_addr`. FastAPI trusts `X-Real-IP` only when the direct peer is a trusted Docker proxy IP, and enforces 10 requests/min per IP on `/auth/login`, `/auth/setup` and `/auth/register` (this supersedes the "10 attempts / 5 min" default in §5.1). A user-supplied provider `base_url` is checked before any outbound request, including Test Connection: link-local/metadata addresses (`169.254.0.0/16`, `fe80::/10`) are blocked for everyone; loopback and RFC 1918 addresses are allowed for Admin providers (so local Ollama works) and blocked for standard users unless the Admin enables `allow_user_local_providers` (default `false`).
+5. **Uploads & Vision:** Nginx `client_max_body_size` defaults to `28m` (25 MiB + 3 MiB overhead; the entrypoint derives it from `MAX_UPLOAD_BYTES`). The backend enforces the exact `max_upload_mb` (default 25 MB; exactly 25 MB is allowed) and returns `413` when exceeded, and `415` for disallowed MIME types. Vision support is decided by a curated model-name matcher per adapter, with an optional per-provider override. Attaching an image to a non-vision model omits the raw image bytes and emits a non-fatal notice.

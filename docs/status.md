@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Architecture complete — Milestone 1 implementation kicking off
+**Current Phase:** Milestone 1 implementation — scaffold and QA test plan merged; Backend and Frontend in progress
 **Last Updated:** 2026-12-25
 
 ## Completed
@@ -13,11 +13,11 @@
 
 | Task ID | Branch | Owner | Scope / ACs | Dependencies | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| T1-DEVOPS-1 | `devops/project-scaffold` | DevOps Engineer | Repo skeleton (`backend/`, `frontend/`, `deploy/nginx/`, `clients/` placeholder), `docker-compose.yml` (nginx, backend, postgres `pgvector/pgvector:pg16`, redis), `.env.example`, `deploy/nginx/nginx.conf` (SSE buffering off), backend + frontend/nginx Dockerfiles, `Makefile`, CI workflow (`.github/workflows/ci.yml`), README quick start. NFRs: Docker deployment, reverse proxy/SSE, health endpoint, volumes. | Architecture | Assigned |
-| T1-BE-1 | `backend/auth-and-providers` | Backend Engineer | FastAPI core, SQLAlchemy + Alembic M1 schema, `/api/v1/health`, auth (setup, login, JWT access + rotated refresh, Argon2id, Redis rate limiting), admin user management + settings, tenant isolation, encrypted LLM providers (`openai`, `anthropic`, `xai`, `ollama`, `openai-compatible`) with masked keys + Test Connection, unit/integration tests. AC-1.1–1.5, AC-2.1–2.3. | T1-DEVOPS-1 (scaffold) | Assigned |
+| T1-DEVOPS-1 | `devops/project-scaffold` | DevOps Engineer | Repo skeleton (`backend/`, `frontend/`, `deploy/nginx/`, `clients/` placeholder), `docker-compose.yml` (nginx, backend, postgres `pgvector/pgvector:pg16`, redis), `.env.example`, `deploy/nginx/nginx.conf` (SSE buffering off), backend + frontend/nginx Dockerfiles, `Makefile`, CI workflow (`.github/workflows/ci.yml`), README quick start. NFRs: Docker deployment, reverse proxy/SSE, health endpoint, volumes. | Architecture | Done (merged `67c40a8`) |
+| T1-BE-1 | `backend/auth-and-providers` | Backend Engineer | FastAPI core, SQLAlchemy + Alembic M1 schema, `/api/v1/health`, auth (setup, login, JWT access + rotated refresh, Argon2id, Redis rate limiting), admin user management + settings, tenant isolation, encrypted LLM providers (`openai`, `anthropic`, `xai`, `ollama`, `openai-compatible`) with masked keys + Test Connection, unit/integration tests. AC-1.1–1.5, AC-2.1–2.3. | T1-DEVOPS-1 (scaffold) | In Progress |
 | T1-BE-2 | `backend/bots-chat-files` | Backend Engineer | Bots CRUD + default bot + duplicate + delete/archive choice; conversations CRUD + search + per-conversation model override; SSE streaming chat + Redis cancellation (stop) + re-attach stream; file upload/validation/extraction/vision/download with per-user storage; tests. AC-2.4, AC-3.1–3.3, AC-4.1–4.5, AC-5.1–5.4. | T1-BE-1 | Pending |
-| T1-FE-1 | `frontend/pwa-core-chat` | Frontend Engineer | Vite React TS PWA (`manifest.webmanifest`, service worker, icons); setup/login/token refresh; responsive mobile drawer + desktop multi-pane layout; light/dark theme; reconnect banner + catch-up; Admin, Providers, Bots, Chat and File Upload UI; SSE streaming + Stop button; Markdown + syntax highlighting + copy; collapsible tool-call cards; component tests. AC-1.1–6.4. | T1-DEVOPS-1; API contract in `docs/architecture.md` §6 (mock until T1-BE-1/T1-BE-2 land) | Assigned |
-| T1-QA-1 | `qa/m1-test-plan-and-suite` | QA Engineer | M1 test plan (`docs/test-plan-m1.md`) mapped to AC-1.1–6.4 + NFRs; automated API + cross-user isolation tests; E2E and PWA installability verification (Chrome/Edge, Android + desktop viewports); final M1 pass/fail verdict. | Test plan: none. Execution: T1-DEVOPS-1, T1-BE-1, T1-BE-2, T1-FE-1 | Assigned (test plan) |
+| T1-FE-1 | `frontend/pwa-core-chat` | Frontend Engineer | Vite React TS PWA (`manifest.webmanifest`, service worker, icons); setup/login/token refresh; responsive mobile drawer + desktop multi-pane layout; light/dark theme; reconnect banner + catch-up; Admin, Providers, Bots, Chat and File Upload UI; SSE streaming + Stop button; Markdown + syntax highlighting + copy; collapsible tool-call cards; component tests. AC-1.1–6.4. | T1-DEVOPS-1; API contract in `docs/architecture.md` §6 (mock until T1-BE-1/T1-BE-2 land) | In Progress |
+| T1-QA-1 | `qa/m1-test-plan-and-suite` | QA Engineer | M1 test plan (`docs/test-plan-m1.md`) mapped to AC-1.1–6.4 + NFRs; automated API + cross-user isolation tests; E2E and PWA installability verification (Chrome/Edge, Android + desktop viewports); final M1 pass/fail verdict. | Test plan: none. Execution: T1-DEVOPS-1, T1-BE-1, T1-BE-2, T1-FE-1 | Phase 1 (test plan) Done (merged `95c5b31`); Phase 2 (execution) Pending BE/FE |
 
 Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented contract) in parallel; T1-BE-2 after T1-BE-1; QA writes the test plan in parallel and executes once features are merged.
 
@@ -40,3 +40,6 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 - **Milestone 1 (P0):** Core Platform & PWA MVP (Auth, Multi-user, Cloud+Local LLMs, Custom Bots, Streaming Chat, File Uploads, Docker, PWA) — in progress
 - **Milestone 2 (P0):** Agentic Capabilities (Persistent Memory, Sandboxed Shell/Tools, Web Search/Fetch, Scheduled Routines, MCP Integrations)
 - **Milestone 3 (P1):** Native Clients (Android first, then Windows Desktop)
+
+## Notes
+- 2026-12-25: Merged `devops/project-scaffold` (`67c40a8`) and `qa/m1-test-plan-and-suite` (`95c5b31`) into `main`. Nginx default `client_max_body_size` raised from 26m to 28m. M1 edge-case rulings recorded in `docs/architecture.md` §13. `T1-BE-1` works in `/workspace/projects/anybot-be` on `backend/auth-and-providers`; `T1-FE-1` works in `/workspace/projects/anybot-fe` on `frontend/pwa-core-chat`.
