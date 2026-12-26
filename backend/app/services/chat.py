@@ -48,8 +48,10 @@ from app.services.tools import (
     ToolContext,
     ToolExecutionOutput,
     ToolSpec,
+    contains_null_byte,
     get_enabled_tools_for_bot,
     serialize_tool_output,
+    strip_null_bytes,
 )
 
 logger = logging.getLogger(__name__)
@@ -371,16 +373,16 @@ async def _persist_message_state(
     now = utcnow()
     async with factory() as db:
         values: dict[str, Any] = {
-            "content": content,
+            "content": strip_null_bytes(content),
             "status": status,
             "updated_at": now,
         }
         if tool_calls is not None:
-            values["tool_calls"] = tool_calls
+            values["tool_calls"] = strip_null_bytes(tool_calls)
         if usage is not None:
-            values["usage"] = usage
+            values["usage"] = strip_null_bytes(usage)
         if error is not None:
-            values["error"] = error
+            values["error"] = strip_null_bytes(error)
         await db.execute(update(Message).where(Message.id == message_id).values(**values))
         if update_last_message_at:
             await db.execute(
@@ -524,9 +526,9 @@ async def _run_streaming_task(
                 {
                     "id": tc.id,
                     "name": tc.name,
-                    "arguments": tc.arguments
-                    if isinstance(tc.arguments, dict)
-                    else {"raw": tc.arguments},
+                    "arguments": strip_null_bytes(
+                        tc.arguments if isinstance(tc.arguments, dict) else {"raw": tc.arguments}
+                    ),
                 }
                 for tc in turn_tool_calls
             ]
@@ -547,9 +549,11 @@ async def _run_streaming_task(
                     cancelled_during_tools = True
                     break
 
-                tc_args: dict[str, Any] = (
+                raw_tc_args: dict[str, Any] = (
                     tc.arguments if isinstance(tc.arguments, dict) else {"raw": tc.arguments}
                 )
+                has_null_args = contains_null_byte(raw_tc_args)
+                tc_args: dict[str, Any] = strip_null_bytes(raw_tc_args)
                 started_iso = utcnow().isoformat()
                 tc_record: dict[str, Any] = {
                     "id": tc.id,
@@ -589,7 +593,13 @@ async def _run_streaming_task(
                 tool_output: ToolExecutionOutput
 
                 spec = tool_map.get(tc.name)
-                if spec is None:
+                if has_null_args:
+                    tool_output = ToolExecutionOutput(
+                        status="error",
+                        output=None,
+                        error="Tool arguments must not contain null bytes (\\x00).",
+                    )
+                elif spec is None:
                     tool_output = ToolExecutionOutput(
                         status="error",
                         output=None,
@@ -698,9 +708,11 @@ async def _run_streaming_task(
 
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 finished_iso = utcnow().isoformat()
+                safe_output = strip_null_bytes(tool_output.output)
+                safe_error = strip_null_bytes(tool_output.error)
                 tc_record["status"] = tool_output.status
-                tc_record["output"] = tool_output.output
-                tc_record["error"] = tool_output.error
+                tc_record["output"] = safe_output
+                tc_record["error"] = safe_error
                 tc_record["truncated"] = tool_output.truncated
                 tc_record["output_file_id"] = tool_output.output_file_id
                 tc_record["duration_ms"] = duration_ms
@@ -713,8 +725,8 @@ async def _run_streaming_task(
                         "tool_call_id": tc.id,
                         "name": tc.name,
                         "status": tool_output.status,
-                        "output": tool_output.output,
-                        "error": tool_output.error,
+                        "output": safe_output,
+                        "error": safe_error,
                         "truncated": tool_output.truncated,
                         "output_file_id": tool_output.output_file_id,
                         "duration_ms": duration_ms,
@@ -766,48 +778,62 @@ async def _run_streaming_task(
             await watcher
         except asyncio.CancelledError:
             pass
+        except Exception as watch_exc:  # noqa: BLE001
+            logger.debug("Cancel watcher cleanup error: %s", type(watch_exc).__name__)
 
-        await _persist_message_state(
-            message_id=stream.message_id,
-            conversation_id=stream.conversation_id,
-            content=stream.accumulated_text,
-            status=final_status,
-            tool_calls=persisted_tool_calls if persisted_tool_calls else None,
-            usage=usage_dict,
-            error=error_message,
-            update_last_message_at=True,
-        )
+        try:
+            try:
+                await _persist_message_state(
+                    message_id=stream.message_id,
+                    conversation_id=stream.conversation_id,
+                    content=stream.accumulated_text,
+                    status=final_status,
+                    tool_calls=persisted_tool_calls if persisted_tool_calls else None,
+                    usage=usage_dict,
+                    error=error_message,
+                    update_last_message_at=True,
+                )
+            except Exception as persist_exc:  # noqa: BLE001 - never hang SSE on DB failure
+                logger.warning(
+                    "Final message state persistence failed: %s",
+                    type(persist_exc).__name__,
+                )
+                if final_status != "error":
+                    final_status = "error"
+                    finish_reason = "error"
+                    error_code = "internal"
+                    error_message = "An unexpected error occurred while saving the response."
 
-        if final_status == "error":
-            stream.emit(
-                "error",
-                {
-                    "message_id": str(stream.message_id),
-                    "code": error_code or "internal",
-                    "message": error_message or "Generation failed.",
-                },
-            )
-            stream.emit(
-                "message_end",
-                {
-                    "message_id": str(stream.message_id),
-                    "finish_reason": "error",
-                    "usage": usage_dict,
-                },
-            )
-        else:
-            stream.emit(
-                "message_end",
-                {
-                    "message_id": str(stream.message_id),
-                    "finish_reason": finish_reason,
-                    "usage": usage_dict,
-                },
-            )
-
-        _active_by_conversation.pop(stream.conversation_id, None)
-        _active_by_message.pop(stream.message_id, None)
-        stream.finish()
+            if final_status == "error":
+                stream.emit(
+                    "error",
+                    {
+                        "message_id": str(stream.message_id),
+                        "code": error_code or "internal",
+                        "message": error_message or "Generation failed.",
+                    },
+                )
+                stream.emit(
+                    "message_end",
+                    {
+                        "message_id": str(stream.message_id),
+                        "finish_reason": "error",
+                        "usage": usage_dict,
+                    },
+                )
+            else:
+                stream.emit(
+                    "message_end",
+                    {
+                        "message_id": str(stream.message_id),
+                        "finish_reason": finish_reason,
+                        "usage": usage_dict,
+                    },
+                )
+        finally:
+            _active_by_conversation.pop(stream.conversation_id, None)
+            _active_by_message.pop(stream.message_id, None)
+            stream.finish()
 
 
 async def _close_async_iter(event_iter: Any) -> None:
@@ -829,6 +855,8 @@ async def _stream_events_from_queue(
             try:
                 item = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_INTERVAL_SECONDS)
             except TimeoutError:
+                if stream.finished and queue.empty():
+                    break
                 yield ": ping\n\n"
                 continue
             if item is None:

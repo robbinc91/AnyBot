@@ -18,7 +18,11 @@ from app.db.base import Base
 from app.db.session import configure_db, dispose_engine
 from app.main import create_app
 from app.services.chat import wait_for_all_streams
-from app.services.mcp_client import set_mcp_resolver_override, set_mcp_transport_override
+from app.services.mcp_client import (
+    set_mcp_resolver_override,
+    set_mcp_stdio_attach_override,
+    set_mcp_transport_override,
+)
 from app.services.providers import clear_models_cache, set_transport_override
 from app.services.routines import wait_for_all_routine_runs
 from app.services.sandbox import set_docker_transport_override
@@ -108,6 +112,7 @@ async def app_instance(test_settings: Settings, fake_redis, monkeypatch: pytest.
     set_transport_override(None)
     set_mcp_transport_override(None)
     set_mcp_resolver_override(None)
+    set_mcp_stdio_attach_override(None)
     set_docker_transport_override(None)
     await wait_for_all_routine_runs()
     await wait_for_all_streams()

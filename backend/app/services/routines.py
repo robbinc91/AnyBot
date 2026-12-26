@@ -485,6 +485,16 @@ async def list_routine_runs(
     return [to_routine_run_out(r) for r in res.scalars().all()]
 
 
+async def _open_autocommit_connection(engine: Any) -> Any:
+    """Open a Postgres connection in AUTOCOMMIT mode so advisory locks hold no open transaction."""
+    raw_conn = await engine.connect()
+    try:
+        return await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+    except Exception:
+        await raw_conn.close()
+        raise
+
+
 async def _try_acquire_routine_lock(routine_id: uuid.UUID) -> tuple[bool, Any]:
     """Acquire per-routine overlap lock (Postgres advisory lock + in-process guard)."""
     if routine_id in _running_routines:
@@ -494,7 +504,7 @@ async def _try_acquire_routine_lock(routine_id: uuid.UUID) -> tuple[bool, Any]:
     engine = get_engine()
     if engine.dialect.name == "postgresql":
         lock_id = _routine_advisory_lock_id(routine_id)
-        conn = await engine.connect()
+        conn = await _open_autocommit_connection(engine)
         try:
             got = (
                 await conn.execute(
@@ -845,6 +855,7 @@ async def _scheduler_loop(settings: Settings) -> None:
     engine = get_engine()
     is_pg = engine.dialect.name == "postgresql"
     leader_conn = None
+    holds_leader_lock = False
 
     try:
         while True:
@@ -852,20 +863,24 @@ async def _scheduler_loop(settings: Settings) -> None:
                 is_leader = True
                 if is_pg:
                     if leader_conn is None or leader_conn.closed:
-                        leader_conn = await engine.connect()
-                    got = (
-                        await leader_conn.execute(
-                            text("SELECT pg_try_advisory_lock(:lid)"),
-                            {"lid": SCHEDULER_LEADER_LOCK_ID},
-                        )
-                    ).scalar()
-                    is_leader = bool(got)
+                        leader_conn = await _open_autocommit_connection(engine)
+                        holds_leader_lock = False
+                    if not holds_leader_lock:
+                        got = (
+                            await leader_conn.execute(
+                                text("SELECT pg_try_advisory_lock(:lid)"),
+                                {"lid": SCHEDULER_LEADER_LOCK_ID},
+                            )
+                        ).scalar()
+                        holds_leader_lock = bool(got)
+                    is_leader = holds_leader_lock
                 if is_leader:
                     await run_scheduler_tick(settings)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Scheduler tick error: %s", type(exc).__name__)
+                holds_leader_lock = False
                 if leader_conn is not None:
                     try:
                         await leader_conn.close()
@@ -875,13 +890,14 @@ async def _scheduler_loop(settings: Settings) -> None:
             await asyncio.sleep(interval)
     finally:
         if leader_conn is not None:
-            try:
-                await leader_conn.execute(
-                    text("SELECT pg_advisory_unlock(:lid)"),
-                    {"lid": SCHEDULER_LEADER_LOCK_ID},
-                )
-            except Exception as unlock_exc:  # noqa: BLE001
-                logger.debug("Leader unlock error: %s", type(unlock_exc).__name__)
+            if holds_leader_lock:
+                try:
+                    await leader_conn.execute(
+                        text("SELECT pg_advisory_unlock(:lid)"),
+                        {"lid": SCHEDULER_LEADER_LOCK_ID},
+                    )
+                except Exception as unlock_exc:  # noqa: BLE001
+                    logger.debug("Leader unlock error: %s", type(unlock_exc).__name__)
             try:
                 await leader_conn.close()
             except Exception as close_exc:  # noqa: BLE001

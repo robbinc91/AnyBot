@@ -731,10 +731,34 @@ def get_enabled_tools_for_bot(enabled_tools: dict[str, Any] | None) -> list[Tool
     return specs
 
 
+def contains_null_byte(value: Any) -> bool:
+    """Return True if value (recursively across dicts, lists, tuples, strings) contains NUL."""
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(contains_null_byte(k) or contains_null_byte(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(contains_null_byte(item) for item in value)
+    return False
+
+
+def strip_null_bytes(value: Any) -> Any:
+    """Recursively strip NUL (\x00) characters so Postgres TEXT/JSONB writes never fail."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {strip_null_bytes(k): strip_null_bytes(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_null_bytes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(strip_null_bytes(item) for item in value)
+    return value
+
+
 def serialize_tool_output(output: Any) -> str:
     if isinstance(output, str):
-        return output
+        return output.replace("\x00", "")
     try:
-        return json.dumps(output, ensure_ascii=False)
+        return json.dumps(strip_null_bytes(output), ensure_ascii=False)
     except (TypeError, ValueError):
-        return str(output)
+        return str(output).replace("\x00", "")
