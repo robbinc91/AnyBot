@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Milestone 3 IN PROGRESS (Native Clients: Flutter Android APK first, then Windows Desktop) — Milestone 4 (Multi-Bot Collaboration) queued next
+**Current Phase:** Milestone 3 COMPLETE (QA PASS, signed off, tagged `v0.3.0-m3`) — awaiting push approval & starting Milestone 4 (Multi-Bot Collaboration)
 **Last Updated:** 2026-12-26
 
 ## Completed
@@ -39,7 +39,7 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 | M3-DEVOPS-1 | `devops/m3-flutter-ci` | DevOps Engineer | Install Flutter 3.50.4 + JDK 17 + Android SDK on box; add Flutter CI (`.github/workflows/clients.yml`), Makefile targets, `clients/README.md`. AC-12.12, AC-12.14 | Done (merged) |
 | M3-FE-1 | `frontend/m3-flutter-core-chat` | Frontend Engineer | Flutter app scaffold (`clients/anybot_app/`), server URL + health probe, OS secure storage + single-flight JSON refresh rotation, auth + `must_change_password`, SSE streaming + Stop + re-attach + reconnect banner, Markdown/code copy, files/vision, live tool-call & Approve/Deny cards, Android mobile UX + LAN cleartext + Share target. AC-12.1–12.5, AC-12.7–12.8, AC-12.11–12.12 | Done (merged `ff9b2b1`, 27/27 tests, APK built) |
 | M3-FE-2 | `frontend/m3-flutter-parity-windows` | Frontend Engineer | Full M1+M2 management screens (Bots, Providers + Test Connection, Memories, Routines + run history, MCP, Admin panel) + Windows desktop adaptive multi-pane layout, drag-and-drop, keyboard shortcuts, and Windows packaging config. AC-12.6, AC-12.9–12.10, AC-12.13–12.14 | Done (merged `c985d56`, 38/38 tests, APK built) |
-| M3-QA-1 | `qa/m3-test-plan`, `qa/m3-test-suite` | QA Engineer | M3 test plan (`docs/test-plan-m3.md`) mapped to `AC-12.1`–`AC-12.14`, Flutter unit/widget/integration tests against live Docker Compose backend, Android APK build & verification, Windows CI workflow review, final M3 pass/fail verdict. | Phase 2 In Progress |
+| M3-QA-1 | `qa/m3-test-plan`, `qa/m3-test-suite` | QA Engineer | M3 test plan (`docs/test-plan-m3.md`) mapped to `AC-12.1`–`AC-12.14`, Flutter unit/widget/integration tests against live Docker Compose backend, Android APK build & verification, Windows CI workflow review, final M3 pass/fail verdict. | Done — PASS (merged `adfbe2f`, `c509d1e`; 0 blockers) |
 
 ## Milestone 4 — Multi-Bot Collaboration (P1): Queued Next
 - Direct 1:1 bot-to-bot messaging/delegation tool + multi-bot group chat rooms with strict per-user tenant isolation (detailed `AC-13.x` to be finalized before M4 kickoff).
@@ -47,7 +47,8 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 ## Milestones
 - **Milestone 1 (P0):** Core Platform & PWA MVP (Auth, Multi-user, Cloud+Local LLMs, Custom Bots, Streaming Chat, File Uploads, Docker, PWA) — **DONE (QA PASS, 2026-12-26)**
 - **Milestone 2 (P0):** Agentic Capabilities (Persistent Memory, Sandboxed Shell/Tools, Web Search/Fetch, Scheduled Routines, MCP Integrations) — **DONE (QA PASS, 2026-12-26, `v0.2.0-m2`)**
-- **Milestone 3 (P1):** Native Clients (Android first, then Windows Desktop)
+- **Milestone 3 (P1):** Native Clients (Android APK + Windows Desktop) — **DONE (QA PASS, 2026-12-26, `v0.3.0-m3`)**
+- **Milestone 4 (P1):** Multi-Bot Collaboration (1:1 Bot-to-Bot Messaging/Delegation + Multi-Bot Group Rooms) — **IN PROGRESS**
 
 ## Notes
 - 2026-12-25: Merged `devops/project-scaffold` (`67c40a8`) and `qa/m1-test-plan-and-suite` (`95c5b31`) into `main`. Nginx default `client_max_body_size` raised from 26m to 28m. M1 edge-case rulings recorded in `docs/architecture.md` §13. `T1-BE-1` works in `/workspace/projects/anybot-be` on `backend/auth-and-providers`; `T1-FE-1` works in `/workspace/projects/anybot-fe` on `frontend/pwa-core-chat`.
@@ -61,3 +62,4 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 - 2026-12-26: Merged `backend/m2-sandbox` (`aeb8750`, `sandbox.py` + 11 tests; 89/89 pytest + ruff clean) into `main`. All Milestone 2 implementation is now on `main`; kicking off `M2-QA-1` Phase 2 full-stack verification.
 - 2026-12-26: QA M2 initial run (`23716c2`) found 4 blockers (`BUG-M2-001`–`004`) + 1 observation (`OBS-M2-01`); fixed by DevOps (`a609f03`) and Backend (`8603d73`) and merged to `main` (`7173b20`).
 - 2026-12-26: QA M2 re-verification **PASS** (`9b2c3c4`, `docs/qa-report-m2.md`): 98/98 backend pytest + ruff clean, 58/58 frontend vitest + build clean, L1 clean Postgres 16 Docker Compose & sandbox hardening PASS, L2 11/11 live API/tool/security PASS, L3 8/8 Playwright E2E PASS, L4 33/33 M1 regression gate PASS; 0 open blockers. Tagged `v0.2.0-m2`.
+- 2026-12-26: Milestone 3 QA re-verification **PASS** (`c509d1e`, `docs/qa-report-m3.md`): `flutter analyze` 0 issues, 61/61 unit/widget tests, 10/10 live Postgres 16 API tests, 64.0 MB release Android APK verified, Windows multi-pane/shortcuts/MSIX CI verified, M1/M2 regression PASS (98/98 pytest, 58/58 Vitest); all 3 bugs (`BUG-M3-01`–`03`) + `OBS-M3-01` fixed. Tagged `v0.3.0-m3`.
