@@ -15,6 +15,8 @@ import { useUiStore } from '../../stores/uiStore'
 export interface ComposerProps {
   conversationId?: string
   botId?: string
+  /** Bot display name used in the composer placeholder. */
+  botName?: string
   disabled?: boolean
   disabledReason?: string
   isStreaming: boolean
@@ -29,6 +31,7 @@ export interface ComposerProps {
 export function Composer({
   conversationId,
   botId,
+  botName,
   disabled = false,
   disabledReason,
   isStreaming,
@@ -245,10 +248,10 @@ export function Composer({
                 ? 'Drop files here to attach…'
                 : disabled
                   ? 'This conversation is read-only'
-                  : 'Message AnyBot… (Shift+Enter for new line)'
+                  : `Message ${botName?.trim() || 'AnyBot'}…`
             }
             aria-label="Message input"
-            className="max-h-[200px] min-h-[36px] flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50 dark:text-slate-100 dark:placeholder:text-slate-500"
+            className="max-h-[200px] min-h-[40px] flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-6 text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50 dark:text-slate-100 dark:placeholder:text-slate-500"
           />
 
           {isStreaming ? (
@@ -275,6 +278,7 @@ export function Composer({
           )}
         </div>
         <p className="mt-1.5 text-center text-[10px] text-slate-400 dark:text-slate-500">
+          <span className="hidden sm:inline">Shift+Enter for new line · </span>
           Files up to {Math.round(maxUploadBytes / (1024 * 1024))} MB · Drag &amp; drop supported
         </p>
       </div>

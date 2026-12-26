@@ -1,9 +1,10 @@
-import { AlertTriangle, Bot as BotIcon, Square, User as UserIcon } from 'lucide-react'
+import { AlertTriangle, Square, User as UserIcon } from 'lucide-react'
 import type { FileRecord, Message } from '../../types/api'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ToolCallCard } from './ToolCallCard'
 import { FileAttachmentCard } from './FileAttachment'
 import { Badge } from '../ui/Badge'
+import { BotAvatar } from '../common/BotAvatar'
 
 export interface MessageBubbleProps {
   message: Message
@@ -37,12 +38,12 @@ export function MessageBubble({
       className={`flex w-full gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
     >
       {!isUser && (
-        <div
-          aria-hidden="true"
-          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-sm font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
-        >
-          {botAvatar ? botAvatar : <BotIcon className="h-4 w-4" />}
-        </div>
+        <BotAvatar
+          icon={botAvatar}
+          name={botName}
+          className="mt-0.5 h-8 w-8 rounded-xl bg-indigo-100 text-base font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
+          iconClassName="h-4 w-4"
+        />
       )}
 
       <div

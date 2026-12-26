@@ -19,6 +19,7 @@ import { Badge } from '../../components/ui/Badge'
 import { FieldError, Input, Label, Select, Textarea } from '../../components/ui/Input'
 import { Modal } from '../../components/ui/Modal'
 import { Spinner } from '../../components/ui/Spinner'
+import { BotAvatar } from '../../components/common/BotAvatar'
 
 interface BotFormState {
   name: string
@@ -223,9 +224,12 @@ export function BotsPage() {
                     className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
                   >
                     <div className="flex items-start gap-3">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-lg dark:bg-indigo-950">
-                        {bot.avatar_icon || <BotIcon className="h-5 w-5 text-indigo-500" />}
-                      </div>
+                      <BotAvatar
+                        icon={bot.avatar_icon}
+                        name={bot.name}
+                        className="h-10 w-10 rounded-xl bg-indigo-50 text-lg dark:bg-indigo-950"
+                        iconClassName="h-5 w-5 text-indigo-500"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">

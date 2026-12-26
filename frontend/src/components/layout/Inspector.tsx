@@ -8,6 +8,7 @@ import { Button } from '../ui/Button'
 import { Label, Select } from '../ui/Input'
 import { Badge } from '../ui/Badge'
 import { FileAttachmentCard } from '../chat/FileAttachment'
+import { BotAvatar } from '../common/BotAvatar'
 
 export function Inspector({
   conversation,
@@ -118,7 +119,12 @@ export function Inspector({
             </h3>
             <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-950">
               <div className="flex items-center gap-2">
-                <span className="text-base">{bot.avatar_icon || '🤖'}</span>
+                <BotAvatar
+                  icon={bot.avatar_icon}
+                  name={bot.name}
+                  className="h-7 w-7 rounded-lg bg-indigo-50 text-base dark:bg-indigo-950"
+                  iconClassName="h-4 w-4 text-indigo-600 dark:text-indigo-300"
+                />
                 <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {bot.name}
                 </span>
