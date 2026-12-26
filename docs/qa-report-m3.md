@@ -131,3 +131,41 @@ However, **1 S2 defect** and **2 S3 defects** were uncovered in code audit and l
 - Temporary Docker Compose stack `anybot-qa-m3`, `/tmp/anybot-qa-m3.env`, and volume `anybot_qa_workspaces` were torn down cleanly.
 - `docker ps -a` returned empty. Pre-existing unrelated volumes (`anybot-devops_pgdata`, `anybot-devops_uploads`, `anybot_workspaces`) were left untouched.
 - Application source trees (`lib/`, `android/`, `windows/`, `backend/`, `frontend/`, `.github/`) and `/workspace/projects/anybot` were **not** modified.
+
+
+---
+
+## Re-Verification (M3-QA-1) — `main` @ `e4e85e7`
+
+**Date:** December 26, 2026 (UTC-5)
+**QA Branch:** `qa/m3-reverify` (worktree `/workspace/projects/anybot-qa`, branched from `main` @ `e4e85e7`)
+**Fixes under test:** `2bbde77` (`frontend/m3-qa-fixes`, merged as `e4e85e7`) — `BUG-M3-01`, `BUG-M3-02`, `BUG-M3-03`, `OBS-M3-01`.
+**Final Re-Verification Verdict:** **PASS** — all three defects and the branding observation are fixed and verified; no new defects found.
+
+### Fix Verification
+
+| Item | Severity | Verification | Status |
+|---|---|---|---|
+| **`BUG-M3-01`** | S2 | Code: `AuthInterceptor` tags the original `401` with `refreshTransientErrorKey` when `/auth/refresh` fails transiently; `ApiException.isTransientRefreshError` carries it; `AuthController.bootstrap()` routes that case to `AuthPhase.noServer` + offline banner with a "sign-in is saved" message and does **not** call `clearTokens()`. Tests (`m3_qa_fixes_test.dart`): refresh `500` keeps access+refresh tokens, `clearCount == 0`, phase `noServer`; refresh connection drop (network error) keeps tokens; refresh `401` and `403` still clear tokens and return to sign-in with session-expired message; `401` on `/auth/me` with no refresh token logs out cleanly; successful refresh restores session; interceptor tags transient failure and does not tag revoked. QA probe in `qa_m3_edge_cases_test.dart` passes. | **FIXED / VERIFIED** |
+| **`BUG-M3-02`** | S3 | Code: the `replayDio.fetch` `DioException` handler now fires `onAdminForbidden` when the replayed response is `403` on an admin path (`_isAdminPath`, also handles absolute URLs). Tests: `401` -> refresh -> replayed `403` on `/api/v1/admin/users` fires `onAdminForbidden` exactly once; replayed `403` on a non-admin path (`/bots`) does not fire. QA probe in `qa_m3_edge_cases_test.dart` was flipped to expect `adminForbiddenFired == true` and passes. | **FIXED / VERIFIED** |
+| **`BUG-M3-03`** | S3 | Code: `updateBot()` builds a partial PATCH body — omitted `description`/`provider_id`/`model_id` are not sent; new `clearDescription`/`clearProviderId`/`clearModelId` flags send explicit `null`. `bots_screen.dart` editor sets the clear flags when the description/model field is emptied or provider is unset. Unit tests assert rename-only sends `{'name': ...}` only, clear flags send nulls, provided values sent as-is. **Live (Postgres 16):** `qa_m3_live_api_test.dart` #04 now asserts strictly (previously only logged `BOT_PATCH_CHECK`): rename-only PATCH kept `description=Original description`, `provider_id`, `model_id=mock-gpt-4o` in both the response and a fresh `GET /api/v1/bots`; description-only update left provider/model intact; explicit clears of description, model, provider each nulled only that field and persisted (`BOT_CLEAR_CHECK: desc=null, provider=null, model=null`); fields restored afterwards for chat tests. | **FIXED / VERIFIED (live)** |
+| **`OBS-M3-01`** | Obs | `windows/runner/main.cpp:30` window title `L"AnyBot"`; `Runner.rc` `FileDescription` and `ProductName` = `"AnyBot"` (`InternalName`/`OriginalFilename` remain `anybot_app`, which is the binary name — acceptable); `pubspec.yaml` `description:` = `"AnyBot — Native Android and Windows client for your private AnyBot server."`. Static inspection only (no Windows host). | **FIXED / VERIFIED (static)** |
+
+### Re-Run Results
+
+| Check | Result |
+|---|---|
+| `flutter pub get` | OK |
+| `flutter analyze` | **No issues found** (0 issues) |
+| `flutter test` (offline) | **61 passed, 0 failed, 10 skipped** — 49 previous + 12 new in `test/m3_qa_fixes_test.dart`; the 10 skipped are the L3 live tests (need `ANYBOT_LIVE_URL`). |
+| L3 live API `test/qa_m3_live_api_test.dart` vs isolated stack `anybot-qa-m3-reverify` (`http://127.0.0.1:18080`, Postgres 16 + pgvector, Redis 7, mock LLM/web/MCP) | **10/10 passed** (~3s), including the strengthened #04 `BUG-M3-03` assertions. Backend/nginx logs: no tracebacks, exceptions, or 5xx; 4xx responses are the expected negative cases (revoked refresh `401`, unauth download `401`, MCP SSRF/private `422`, `must_change_password` `403`, non-admin admin `403`). |
+| `make build-android-apk` | **Built** `build/app/outputs/flutter-apk/app-release.apk` — **64,033,160 bytes (64.0 MB)**, SHA-256 `90e3d9e62abefcf59f2b9ade9e05644bc0b85cb85ae0ceaad1a6464c77466245`. `apksigner verify`: Verifies (v2 scheme, debug fallback cert `CN=Android Debug`, per §15.4 #16 / `OBS-M3-04`). `aapt dump badging`: `com.anybot.anybot_app`, versionName `1.0.0`, minSdk 24, target/compileSdk 36, label `AnyBot`, ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64`. Manifest: `allowBackup=false`, `usesCleartextTraffic=true`, `networkSecurityConfig` set, `ACTION_SEND` (text/plain, image/*, */*) and `ACTION_SEND_MULTIPLE` present. |
+
+### Remaining Non-Blocking Observations
+
+`OBS-M3-02` (MSIX default icon), `OBS-M3-03` (unpinned Flutter channel / no checksums in CI), `OBS-M3-04` (debug signing fallback), `OBS-M3-05` (PWA chunk warning), `OBS-M3-06` (on-device Android / Windows runtime checks pending per §15.4 #18) remain open and non-blocking.
+
+### Re-Verification Cleanup
+
+- Stack `anybot-qa-m3-reverify` torn down with `down -v --remove-orphans`; volume `anybot_qa_workspaces` and project networks removed; `/tmp/anybot-qa-m3-reverify.env` deleted; `docker ps -a` empty afterwards.
+- No application source modified by QA; only `docs/qa-report-m3.md` and `clients/anybot_app/test/qa_m3_live_api_test.dart` changed. `/workspace/projects/anybot` untouched (still `main` @ `e4e85e7`, clean).

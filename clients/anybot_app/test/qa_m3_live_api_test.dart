@@ -201,7 +201,7 @@ void main() {
       expect(updated.hasApiKey, isTrue);
     });
 
-    test('04. Bots CRUD (and verify PATCH null-overwrite behavior)', () async {
+    test('04. Bots CRUD (BUG-M3-03 partial PATCH preserves unset fields; explicit clears work)', () async {
       final created = await botsRepo.createBot(
         name: 'QA M3 Bot',
         description: 'Original description',
@@ -223,10 +223,53 @@ void main() {
       expect(dup.id, isNot(botId));
       await botsRepo.deleteBot(dup.id, conversations: 'delete');
 
-      // Rename only — inspect whether description/providerId/modelId get wiped!
+      // BUG-M3-03 regression: rename-only partial PATCH must NOT wipe
+      // description / provider_id / model_id on the live backend.
       final renamed = await botsRepo.updateBot(botId!, name: 'QA M3 Bot Renamed');
       stdout.writeln('BOT_PATCH_CHECK: desc=${renamed.description}, provider=${renamed.providerId}, model=${renamed.modelId}');
       expect(renamed.name, 'QA M3 Bot Renamed');
+      expect(renamed.description, 'Original description',
+          reason: 'BUG-M3-03: description must survive a rename-only PATCH');
+      expect(renamed.providerId, providerId,
+          reason: 'BUG-M3-03: provider_id must survive a rename-only PATCH');
+      expect(renamed.modelId, 'mock-gpt-4o',
+          reason: 'BUG-M3-03: model_id must survive a rename-only PATCH');
+
+      // Persisted state (not just the PATCH response) must be intact too.
+      Future<BotModel> reload() async =>
+          (await botsRepo.listBots()).firstWhere((b) => b.id == botId);
+      final persisted = await reload();
+      expect(persisted.name, 'QA M3 Bot Renamed');
+      expect(persisted.description, 'Original description');
+      expect(persisted.providerId, providerId);
+      expect(persisted.modelId, 'mock-gpt-4o');
+
+      // Changing only the description must leave provider/model intact.
+      final redescribed =
+          await botsRepo.updateBot(botId!, description: 'Updated description');
+      expect(redescribed.description, 'Updated description');
+      expect(redescribed.providerId, providerId);
+      expect(redescribed.modelId, 'mock-gpt-4o');
+
+      // Explicit clears must still work (clear* flags send null).
+      final clearedDesc =
+          await botsRepo.updateBot(botId!, clearDescription: true);
+      expect(clearedDesc.description, anyOf(isNull, isEmpty));
+      expect(clearedDesc.providerId, providerId);
+      expect(clearedDesc.modelId, 'mock-gpt-4o');
+
+      final clearedModel = await botsRepo.updateBot(botId!, clearModelId: true);
+      expect(clearedModel.modelId, anyOf(isNull, isEmpty));
+      expect(clearedModel.providerId, providerId);
+
+      final clearedProv =
+          await botsRepo.updateBot(botId!, clearProviderId: true);
+      expect(clearedProv.providerId, anyOf(isNull, isEmpty));
+      final afterClears = await reload();
+      stdout.writeln('BOT_CLEAR_CHECK: desc=${afterClears.description}, provider=${afterClears.providerId}, model=${afterClears.modelId}');
+      expect(afterClears.description, anyOf(isNull, isEmpty));
+      expect(afterClears.providerId, anyOf(isNull, isEmpty));
+      expect(afterClears.modelId, anyOf(isNull, isEmpty));
 
       // Re-apply provider/model/description so chat tests work cleanly
       final restored = await botsRepo.updateBot(
@@ -236,6 +279,8 @@ void main() {
         modelId: 'mock-gpt-4o',
       );
       expect(restored.providerId, providerId);
+      expect(restored.modelId, 'mock-gpt-4o');
+      expect(restored.description, 'Original description');
     });
 
     test('05. File upload + authenticated download (/api/v1/files/{id}/content)', () async {
