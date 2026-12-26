@@ -44,10 +44,22 @@ abstract final class ApiEndpoints {
   static String conversation(String id) => '/api/v1/conversations/$id';
   static String conversationMessages(String id) =>
       '/api/v1/conversations/$id/messages';
+  static String conversationDelegations(String id) =>
+      '/api/v1/conversations/$id/delegations';
   static String conversationStop(String conversationId, String messageId) =>
       '/api/v1/conversations/$conversationId/messages/$messageId/stop';
   static String conversationStream(String id) =>
       '/api/v1/conversations/$id/stream';
+
+  // Group Rooms (Milestone 4, §16.3)
+  static const String rooms = '/api/v1/rooms';
+  static String room(String id) => '/api/v1/rooms/$id';
+  static String roomParticipants(String id) => '/api/v1/rooms/$id/participants';
+  static String roomParticipant(String roomId, String botId) =>
+      '/api/v1/rooms/$roomId/participants/$botId';
+  static String roomMessages(String id) => '/api/v1/rooms/$id/messages';
+  static String roomStream(String id) => '/api/v1/rooms/$id/stream';
+  static String roomStop(String id) => '/api/v1/rooms/$id/stop';
 
   // Files
   static const String files = '/api/v1/files';

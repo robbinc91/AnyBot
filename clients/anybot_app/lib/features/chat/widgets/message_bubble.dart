@@ -1,9 +1,13 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../../rooms/models/room_models.dart';
+import '../../rooms/utils/room_helpers.dart';
 import '../data/chat_repository.dart';
+import '../models/bot.dart';
 import '../models/file_record.dart';
 import '../models/message.dart';
+import 'delegation_card.dart';
 import 'markdown_message.dart';
 import 'tool_call_card.dart';
 
@@ -15,6 +19,13 @@ class MessageBubble extends StatelessWidget {
     this.onApproveTool,
     this.onDenyTool,
     this.onDownloadFile,
+    this.onOpenConversation,
+    this.delegationsById = const {},
+    this.botMap = const {},
+    this.showSpeakerHeader = false,
+    this.speakerName,
+    this.speakerAvatarIcon,
+    this.speakerAccent,
   });
 
   final MessageModel message;
@@ -22,12 +33,24 @@ class MessageBubble extends StatelessWidget {
   final void Function(String approvalId)? onApproveTool;
   final void Function(String approvalId)? onDenyTool;
   final void Function(String fileId, String? fileName)? onDownloadFile;
+  final void Function(String conversationId)? onOpenConversation;
+  final Map<String, DelegationRecordModel> delegationsById;
+  final Map<String, BotModel> botMap;
+  final bool showSpeakerHeader;
+  final String? speakerName;
+  final String? speakerAvatarIcon;
+  final BotAccent? speakerAccent;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isUser = message.isUser;
+    final effectiveSpeakerName = speakerName ?? message.senderBotName;
+    final effectiveAccent = speakerAccent ??
+        (showSpeakerHeader && !isUser
+            ? getBotAccent(message.senderBotId ?? effectiveSpeakerName)
+            : null);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -41,11 +64,47 @@ class MessageBubble extends StatelessWidget {
             crossAxisAlignment:
                 isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             children: [
+              // Per-bot attributed speaker header for group rooms (AC-13.9, AC-13.12)
+              if (!isUser && showSpeakerHeader && effectiveSpeakerName != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _BotBadgeAvatar(
+                        name: effectiveSpeakerName,
+                        avatarIcon: speakerAvatarIcon,
+                        accent: effectiveAccent!,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        effectiveSpeakerName,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: effectiveAccent.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (message.modelId != null &&
+                          message.modelId!.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          message.modelId!,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
               // Non-fatal inline notice (§15.4 #10)
               if (message.notice != null && message.notice!.isNotEmpty)
                 Container(
                   margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
                     color: scheme.tertiaryContainer,
                     borderRadius: BorderRadius.circular(8),
@@ -84,7 +143,8 @@ class MessageBubble extends StatelessWidget {
                       );
                     }
                     return ActionChip(
-                      avatar: const Icon(Icons.insert_drive_file_outlined, size: 16),
+                      avatar:
+                          const Icon(Icons.insert_drive_file_outlined, size: 16),
                       label: Text(
                         f.displayName,
                         overflow: TextOverflow.ellipsis,
@@ -99,37 +159,80 @@ class MessageBubble extends StatelessWidget {
               if (message.files.isNotEmpty && message.content.isNotEmpty)
                 const SizedBox(height: 6),
 
-              // Tool calls (AC-12.8)
+              // Tool calls & delegation cards (AC-12.8, AC-13.4, AC-13.12)
               if (!isUser && message.toolCalls.isNotEmpty)
-                ...message.toolCalls.map((tc) => ToolCallCard(
+                ...message.toolCalls.map((tc) {
+                  if (tc.isDelegation) {
+                    final record = tc.delegationId != null
+                        ? delegationsById[tc.delegationId!]
+                        : null;
+                    return DelegationCard(
                       toolCall: tc,
-                      isResolving: tc.approvalId != null &&
-                          resolvingApprovalIds.contains(tc.approvalId),
-                      onApprove: (tc.approvalId != null && onApproveTool != null)
-                          ? () => onApproveTool!(tc.approvalId!)
-                          : null,
-                      onDeny: (tc.approvalId != null && onDenyTool != null)
-                          ? () => onDenyTool!(tc.approvalId!)
-                          : null,
-                      onDownloadOutput: onDownloadFile == null
-                          ? null
-                          : (fileId) => onDownloadFile!(fileId, null),
-                    )),
+                      delegation: record,
+                      botMap: botMap,
+                      callerBotName:
+                          showSpeakerHeader ? effectiveSpeakerName : tc.botName,
+                      callerBotAccent: effectiveAccent,
+                      onOpenConversation: onOpenConversation,
+                    );
+                  }
+                  return ToolCallCard(
+                    toolCall: tc,
+                    isResolving: tc.approvalId != null &&
+                        resolvingApprovalIds.contains(tc.approvalId),
+                    onApprove: (tc.approvalId != null && onApproveTool != null)
+                        ? () => onApproveTool!(tc.approvalId!)
+                        : null,
+                    onDeny: (tc.approvalId != null && onDenyTool != null)
+                        ? () => onDenyTool!(tc.approvalId!)
+                        : null,
+                    onDownloadOutput: onDownloadFile == null
+                        ? null
+                        : (fileId) => onDownloadFile!(fileId, null),
+                    callerBotName:
+                        showSpeakerHeader ? effectiveSpeakerName : tc.botName,
+                    callerBotAccent: effectiveAccent,
+                  );
+                }),
 
               // Main bubble content
-              if (message.content.isNotEmpty || (isUser == false && message.isStreaming && message.toolCalls.isEmpty))
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: isUser
-                        ? scheme.primaryContainer
-                        : scheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(14),
-                    border: isUser
-                        ? null
-                        : Border.all(color: scheme.outlineVariant),
-                  ),
-                  child: isUser
+              if (message.content.isNotEmpty ||
+                  (!isUser && message.isStreaming && message.toolCalls.isEmpty))
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: isUser
+                          ? scheme.primaryContainer
+                          : scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(14),
+                      border: isUser
+                          ? null
+                          : Border.all(
+                              color: effectiveAccent != null
+                                  ? effectiveAccent.primary
+                                      .withValues(alpha: 0.35)
+                                  : scheme.outlineVariant,
+                            ),
+                    ),
+                    child: Stack(
+                      children: [
+                        if (!isUser && effectiveAccent != null)
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            bottom: 0,
+                            width: 4,
+                            child: ColoredBox(color: effectiveAccent.primary),
+                          ),
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            !isUser && effectiveAccent != null ? 16 : 14,
+                            10,
+                            14,
+                            10,
+                          ),
+                          child: isUser
                       ? SelectableText(
                           message.content,
                           style: theme.textTheme.bodyMedium?.copyWith(
@@ -145,14 +248,24 @@ class MessageBubble extends StatelessWidget {
                                   height: 14,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: scheme.primary,
+                                    color: effectiveAccent?.primary ??
+                                        scheme.primary,
                                   ),
                                 ),
                                 const SizedBox(width: 8),
-                                const Text('Thinking...'),
+                                Text(
+                                  showSpeakerHeader &&
+                                          effectiveSpeakerName != null
+                                      ? '$effectiveSpeakerName is thinking...'
+                                      : 'Thinking...',
+                                ),
                               ],
                             )
                           : MarkdownMessage(data: message.content),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
 
               // Error or stopped status
@@ -181,6 +294,41 @@ class MessageBubble extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _BotBadgeAvatar extends StatelessWidget {
+  const _BotBadgeAvatar({
+    required this.name,
+    this.avatarIcon,
+    required this.accent,
+  });
+
+  final String name;
+  final String? avatarIcon;
+  final BotAccent accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final showEmoji = isEmojiAvatar(avatarIcon);
+    return CircleAvatar(
+      radius: 12,
+      backgroundColor: accent.backgroundFor(brightness),
+      child: showEmoji
+          ? Text(
+              avatarIcon!.trim(),
+              style: const TextStyle(fontSize: 12),
+            )
+          : Text(
+              botInitials(name),
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: accent.primary,
+              ),
+            ),
     );
   }
 }
@@ -219,7 +367,8 @@ class _AuthImageThumbnail extends ConsumerWidget {
                   child: CircleAvatar(
                     radius: 13,
                     backgroundColor: Colors.black54,
-                    child: const Icon(Icons.download, size: 14, color: Colors.white),
+                    child:
+                        const Icon(Icons.download, size: 14, color: Colors.white),
                   ),
                 ),
               ],
@@ -235,7 +384,8 @@ class _AuthImageThumbnail extends ConsumerWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.broken_image_outlined, color: scheme.onSurfaceVariant),
+                  Icon(Icons.broken_image_outlined,
+                      color: scheme.onSurfaceVariant),
                   const SizedBox(height: 4),
                   Text(
                     file.displayName,

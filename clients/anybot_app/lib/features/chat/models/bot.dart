@@ -4,20 +4,58 @@ class EnabledToolsModel {
     this.shell = false,
     this.webSearch = false,
     this.mcpServerIds = const [],
+    this.delegation = false,
+    this.delegationAllowedBotIds = const [],
   });
 
   final bool memory;
   final bool shell;
   final bool webSearch;
   final List<String> mcpServerIds;
+  final bool delegation;
+  final List<String> delegationAllowedBotIds;
+
+  EnabledToolsModel copyWith({
+    bool? memory,
+    bool? shell,
+    bool? webSearch,
+    List<String>? mcpServerIds,
+    bool? delegation,
+    List<String>? delegationAllowedBotIds,
+  }) {
+    return EnabledToolsModel(
+      memory: memory ?? this.memory,
+      shell: shell ?? this.shell,
+      webSearch: webSearch ?? this.webSearch,
+      mcpServerIds: mcpServerIds ?? this.mcpServerIds,
+      delegation: delegation ?? this.delegation,
+      delegationAllowedBotIds:
+          delegationAllowedBotIds ?? this.delegationAllowedBotIds,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'memory': memory,
+        'shell': shell,
+        'web_search': webSearch,
+        'mcp_server_ids': mcpServerIds,
+        'delegation': delegation,
+        'delegation_allowed_bot_ids': delegationAllowedBotIds,
+      };
 
   factory EnabledToolsModel.fromJson(Map<String, dynamic> json) {
     final ids = json['mcp_server_ids'];
+    final allowedBots = json['delegation_allowed_bot_ids'];
     return EnabledToolsModel(
       memory: json['memory'] as bool? ?? false,
       shell: json['shell'] as bool? ?? false,
       webSearch: json['web_search'] as bool? ?? false,
-      mcpServerIds: ids is List ? ids.map((e) => e.toString()).toList() : const [],
+      mcpServerIds:
+          ids is List ? ids.map((e) => e.toString()).toList() : const [],
+      delegation: json['delegation'] as bool? ?? false,
+      delegationAllowedBotIds: allowedBots is List
+          ? allowedBots.map((e) => e.toString()).toList()
+          : const [],
     );
   }
 }

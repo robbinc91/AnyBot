@@ -14,6 +14,8 @@ import '../models/conversation.dart';
 import '../models/file_record.dart';
 import '../models/message.dart';
 import '../models/provider_info.dart';
+import '../../rooms/data/rooms_repository.dart';
+import '../../rooms/models/room_models.dart';
 import '../models/tool_approval.dart';
 
 const _uuid = Uuid();
@@ -76,6 +78,8 @@ SseApplyResult applySseEventToMessages({
           status: 'streaming',
           modelId: event.modelId ?? existing.modelId,
           providerId: event.providerId ?? existing.providerId,
+          senderBotId: event.botId ?? existing.senderBotId,
+          senderBotName: event.botName ?? existing.senderBotName,
           notice: event.notice ?? existing.notice,
           seq: event.seq ?? existing.seq,
           clearError: true,
@@ -143,6 +147,12 @@ SseApplyResult applySseEventToMessages({
           arguments: event.arguments,
           status: 'running',
           startedAt: event.startedAt,
+          botId: event.botId,
+          botName: event.botName,
+          delegationId: event.delegationId,
+          targetBotId: event.targetBotId,
+          targetBotName: event.targetBotName,
+          mode: event.mode,
         );
         if (tcIdx >= 0) {
           tools[tcIdx] = newItem;
@@ -195,6 +205,13 @@ SseApplyResult applySseEventToMessages({
             outputFileId: event.outputFileId,
             durationMs: event.durationMs,
             finishedAt: event.finishedAt,
+            botId: event.botId,
+            botName: event.botName,
+            delegationId: event.delegationId,
+            targetBotId: event.targetBotId,
+            targetBotName: event.targetBotName,
+            mode: event.mode,
+            delegationStatus: event.delegationStatus,
           );
         } else {
           tools.add(ToolCallItem(
@@ -207,6 +224,13 @@ SseApplyResult applySseEventToMessages({
             outputFileId: event.outputFileId,
             durationMs: event.durationMs,
             finishedAt: event.finishedAt,
+            botId: event.botId,
+            botName: event.botName,
+            delegationId: event.delegationId,
+            targetBotId: event.targetBotId,
+            targetBotName: event.targetBotName,
+            mode: event.mode,
+            delegationStatus: event.delegationStatus,
           ));
         }
         list[idx] = msg.copyWith(toolCalls: tools, status: 'streaming');
@@ -268,6 +292,15 @@ SseApplyResult applySseEventToMessages({
         finished: true,
       );
 
+    case SseTurnStartEvent():
+    case SseDelegationUpdateEvent():
+    case SseRoomRunEndEvent():
+      // Handled by RoomsController and delegation state listeners.
+      return SseApplyResult(
+        messages: list,
+        activeMessageId: currentPlaceholderId,
+      );
+
     case SseUnknownEvent():
       // Safely ignore unknown SSE events (§15.4 #10).
       return SseApplyResult(
@@ -287,6 +320,7 @@ class ChatState {
     this.selectedBotId,
     this.messages = const [],
     this.pendingApprovals = const [],
+    this.delegationsById = const {},
     this.resolvingApprovalIds = const {},
     this.searchQuery = '',
     this.isLoadingInitial = false,
@@ -307,6 +341,7 @@ class ChatState {
   final String? selectedBotId;
   final List<MessageModel> messages;
   final List<ToolApprovalModel> pendingApprovals;
+  final Map<String, DelegationRecordModel> delegationsById;
   final Set<String> resolvingApprovalIds;
   final String searchQuery;
   final bool isLoadingInitial;
@@ -347,6 +382,7 @@ class ChatState {
     String? selectedBotId,
     List<MessageModel>? messages,
     List<ToolApprovalModel>? pendingApprovals,
+    Map<String, DelegationRecordModel>? delegationsById,
     Set<String>? resolvingApprovalIds,
     String? searchQuery,
     bool? isLoadingInitial,
@@ -372,6 +408,7 @@ class ChatState {
       selectedBotId: selectedBotId ?? this.selectedBotId,
       messages: messages ?? this.messages,
       pendingApprovals: pendingApprovals ?? this.pendingApprovals,
+      delegationsById: delegationsById ?? this.delegationsById,
       resolvingApprovalIds: resolvingApprovalIds ?? this.resolvingApprovalIds,
       searchQuery: searchQuery ?? this.searchQuery,
       isLoadingInitial: isLoadingInitial ?? this.isLoadingInitial,
@@ -534,6 +571,7 @@ class ChatController extends Notifier<ChatState> {
         selectedConversationId: conv.id,
         selectedBotId: chosenBotId,
         messages: const [],
+        delegationsById: const {},
         isStreaming: false,
         clearActiveMessageId: true,
         stopRequested: false,
@@ -655,12 +693,24 @@ class ChatController extends Notifier<ChatState> {
       ]);
       final messages = results[0] as List<MessageModel>;
       final approvals = results[1] as List<ToolApprovalModel>;
+      final delegationsById = <String, DelegationRecordModel>{};
+      try {
+        final delegations = await ref
+            .read(roomsRepositoryProvider)
+            .listConversationDelegations(conversationId);
+        for (final d in delegations) {
+          if (d.id.isNotEmpty) delegationsById[d.id] = d;
+        }
+      } catch (_) {
+        // Older servers or empty chats safely keep delegation map empty.
+      }
 
       if (state.selectedConversationId != conversationId) return;
 
       state = state.copyWith(
         messages: messages,
         pendingApprovals: approvals,
+        delegationsById: delegationsById,
         isLoadingMessages: false,
       );
 
@@ -729,6 +779,9 @@ class ChatController extends Notifier<ChatState> {
         }
         if (event is SseToolApprovalRequiredEvent) {
           unawaited(_refreshPendingApprovals());
+        }
+        if (event is SseDelegationUpdateEvent) {
+          _handleDelegationUpdate(event);
         }
         if (applied.finished) break;
       }
@@ -855,6 +908,9 @@ class ChatController extends Notifier<ChatState> {
         if (event is SseToolApprovalRequiredEvent) {
           unawaited(_refreshPendingApprovals());
         }
+        if (event is SseDelegationUpdateEvent) {
+          _handleDelegationUpdate(event);
+        }
 
         if (applied.finished) break;
       }
@@ -921,6 +977,41 @@ class ChatController extends Notifier<ChatState> {
     _streamCancel?.cancel('conversation_changed');
     _streamCancel = null;
     _streamingConversationId = null;
+  }
+
+  void _handleDelegationUpdate(SseDelegationUpdateEvent event) {
+    final next = Map<String, DelegationRecordModel>.from(state.delegationsById);
+    final existing = next[event.delegationId];
+    if (existing != null) {
+      next[event.delegationId] = existing.copyWith(
+        callerBotId: event.callerBotId,
+        targetBotId: event.targetBotId,
+        targetBotName: event.targetBotName,
+        targetConversationId: event.targetConversationId,
+        mode: event.mode,
+        status: event.status,
+        responseText: event.responseText,
+        error: event.error,
+        durationMs: event.durationMs,
+      );
+    } else {
+      next[event.delegationId] = DelegationRecordModel(
+        id: event.delegationId,
+        parentConversationId: state.selectedConversationId,
+        parentMessageId: event.messageId,
+        callerBotId: event.callerBotId,
+        targetBotId: event.targetBotId,
+        targetBotName: event.targetBotName,
+        targetConversationId: event.targetConversationId,
+        mode: event.mode ?? 'sync',
+        status: event.status,
+        responseText: event.responseText,
+        error: event.error,
+        durationMs: event.durationMs,
+        createdAt: DateTime.now(),
+      );
+    }
+    state = state.copyWith(delegationsById: next);
   }
 
   Future<void> _refreshPendingApprovals() async {

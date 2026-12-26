@@ -1,10 +1,20 @@
 import 'dart:convert';
 
-/// Parsed Server-Sent Event frame from AnyBot's streaming chat API.
+/// Parsed Server-Sent Event frame from AnyBot's streaming chat and room APIs.
 /// Unknown event types are preserved as [SseUnknownEvent] and safely ignored (§15.4 #10).
 sealed class SseEvent {
-  const SseEvent({this.id});
+  const SseEvent({this.id, this.seq});
   final String? id;
+  final int? seq;
+
+  static int? _parseSeq(Map<String, dynamic> map, String? id) {
+    final fromMap = (map['seq'] as num?)?.toInt();
+    if (fromMap != null) return fromMap;
+    if (id != null && id.isNotEmpty) {
+      return int.tryParse(id);
+    }
+    return null;
+  }
 
   static SseEvent parse({
     required String eventType,
@@ -23,10 +33,23 @@ sealed class SseEvent {
       }
     }
 
+    final seq = _parseSeq(map, id);
+
     switch (eventType) {
+      case 'turn_start':
+        return SseTurnStartEvent(
+          id: id,
+          seq: seq,
+          botId: map['bot_id']?.toString() ?? '',
+          botName: map['bot_name']?.toString() ?? 'Bot',
+          avatarIcon: map['avatar_icon']?.toString(),
+          turnIndex: (map['turn_index'] as num?)?.toInt() ?? 1,
+          maxTurns: (map['max_turns'] as num?)?.toInt() ?? 5,
+        );
       case 'message_start':
         return SseMessageStartEvent(
           id: id,
+          seq: seq,
           conversationId: map['conversation_id']?.toString() ?? '',
           messageId: map['message_id']?.toString() ?? '',
           userMessageId: map['user_message_id']?.toString(),
@@ -34,36 +57,56 @@ sealed class SseEvent {
           providerId: map['provider_id']?.toString(),
           createdAt: map['created_at']?.toString(),
           notice: map['notice']?.toString(),
-          seq: (map['seq'] as num?)?.toInt(),
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
+          avatarIcon: map['avatar_icon']?.toString(),
         );
       case 'token':
         return SseTokenEvent(
           id: id,
+          seq: seq,
           messageId: map['message_id']?.toString() ?? '',
           delta: map['delta']?.toString() ?? '',
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
         );
       case 'tool_call_start':
         return SseToolCallStartEvent(
           id: id,
+          seq: seq,
           messageId: map['message_id']?.toString() ?? '',
           toolCallId: map['tool_call_id']?.toString() ?? '',
           name: map['name']?.toString() ?? '',
           arguments: map['arguments'],
           startedAt: map['started_at']?.toString(),
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
+          delegationId: map['delegation_id']?.toString(),
+          targetBotId: map['target_bot_id']?.toString(),
+          targetBotName: map['target_bot_name']?.toString(),
+          mode: map['mode']?.toString(),
         );
       case 'tool_approval_required':
         return SseToolApprovalRequiredEvent(
           id: id,
+          seq: seq,
           messageId: map['message_id']?.toString() ?? '',
           toolCallId: map['tool_call_id']?.toString() ?? '',
           approvalId: map['approval_id']?.toString() ?? '',
           name: map['name']?.toString() ?? '',
           arguments: map['arguments'],
           expiresAt: map['expires_at']?.toString(),
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
         );
       case 'tool_call_result':
         return SseToolCallResultEvent(
           id: id,
+          seq: seq,
           messageId: map['message_id']?.toString() ?? '',
           toolCallId: map['tool_call_id']?.toString() ?? '',
           name: map['name']?.toString() ?? '',
@@ -74,39 +117,109 @@ sealed class SseEvent {
           outputFileId: map['output_file_id']?.toString(),
           durationMs: (map['duration_ms'] as num?)?.toInt(),
           finishedAt: map['finished_at']?.toString(),
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
+          delegationId: map['delegation_id']?.toString(),
+          targetBotId: map['target_bot_id']?.toString(),
+          targetBotName: map['target_bot_name']?.toString(),
+          mode: map['mode']?.toString(),
+          delegationStatus: map['delegation_status']?.toString(),
+        );
+      case 'delegation_update':
+        return SseDelegationUpdateEvent(
+          id: id,
+          seq: seq,
+          delegationId: map['delegation_id']?.toString() ?? '',
+          messageId: map['message_id']?.toString(),
+          toolCallId: map['tool_call_id']?.toString(),
+          callerBotId: map['caller_bot_id']?.toString(),
+          targetBotId: map['target_bot_id']?.toString(),
+          targetBotName: map['target_bot_name']?.toString(),
+          targetConversationId: map['target_conversation_id']?.toString(),
+          mode: map['mode']?.toString(),
+          status: map['status']?.toString() ?? 'running',
+          responseText: map['response_text']?.toString(),
+          error: map['error']?.toString(),
+          durationMs: (map['duration_ms'] as num?)?.toInt(),
         );
       case 'message_end':
         return SseMessageEndEvent(
           id: id,
+          seq: seq,
           messageId: map['message_id']?.toString() ?? '',
           finishReason: map['finish_reason']?.toString() ?? 'stop',
           usage: map['usage'] is Map
               ? Map<String, dynamic>.from(map['usage'] as Map)
               : null,
           notice: map['notice']?.toString(),
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
+        );
+      case 'room_run_end':
+        return SseRoomRunEndEvent(
+          id: id,
+          seq: seq,
+          roomId: map['room_id']?.toString() ?? '',
+          turnsExecuted: (map['turns_executed'] as num?)?.toInt() ?? 0,
+          stopped: map['stopped'] as bool? ?? false,
+          status: map['status']?.toString() ?? 'completed',
         );
       case 'error':
         return SseErrorEvent(
           id: id,
+          seq: seq,
           messageId: map['message_id']?.toString(),
           code: map['code']?.toString(),
           message: map['message']?.toString() ?? 'Stream error occurred.',
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
         );
       case 'notice':
         return SseNoticeEvent(
           id: id,
+          seq: seq,
           messageId: map['message_id']?.toString(),
           message: map['message']?.toString() ?? '',
+          botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
+          botName:
+              map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
         );
       default:
-        return SseUnknownEvent(id: id, eventType: eventType, rawData: data);
+        return SseUnknownEvent(
+          id: id,
+          seq: seq,
+          eventType: eventType,
+          rawData: data,
+        );
     }
   }
+}
+
+class SseTurnStartEvent extends SseEvent {
+  const SseTurnStartEvent({
+    super.id,
+    super.seq,
+    required this.botId,
+    required this.botName,
+    this.avatarIcon,
+    required this.turnIndex,
+    required this.maxTurns,
+  });
+
+  final String botId;
+  final String botName;
+  final String? avatarIcon;
+  final int turnIndex;
+  final int maxTurns;
 }
 
 class SseMessageStartEvent extends SseEvent {
   const SseMessageStartEvent({
     super.id,
+    super.seq,
     required this.conversationId,
     required this.messageId,
     this.userMessageId,
@@ -114,7 +227,9 @@ class SseMessageStartEvent extends SseEvent {
     this.providerId,
     this.createdAt,
     this.notice,
-    this.seq,
+    this.botId,
+    this.botName,
+    this.avatarIcon,
   });
 
   final String conversationId;
@@ -124,28 +239,42 @@ class SseMessageStartEvent extends SseEvent {
   final String? providerId;
   final String? createdAt;
   final String? notice;
-  final int? seq;
+  final String? botId;
+  final String? botName;
+  final String? avatarIcon;
 }
 
 class SseTokenEvent extends SseEvent {
   const SseTokenEvent({
     super.id,
+    super.seq,
     required this.messageId,
     required this.delta,
+    this.botId,
+    this.botName,
   });
 
   final String messageId;
   final String delta;
+  final String? botId;
+  final String? botName;
 }
 
 class SseToolCallStartEvent extends SseEvent {
   const SseToolCallStartEvent({
     super.id,
+    super.seq,
     required this.messageId,
     required this.toolCallId,
     required this.name,
     required this.arguments,
     this.startedAt,
+    this.botId,
+    this.botName,
+    this.delegationId,
+    this.targetBotId,
+    this.targetBotName,
+    this.mode,
   });
 
   final String messageId;
@@ -153,17 +282,26 @@ class SseToolCallStartEvent extends SseEvent {
   final String name;
   final Object? arguments;
   final String? startedAt;
+  final String? botId;
+  final String? botName;
+  final String? delegationId;
+  final String? targetBotId;
+  final String? targetBotName;
+  final String? mode;
 }
 
 class SseToolApprovalRequiredEvent extends SseEvent {
   const SseToolApprovalRequiredEvent({
     super.id,
+    super.seq,
     required this.messageId,
     required this.toolCallId,
     required this.approvalId,
     required this.name,
     required this.arguments,
     this.expiresAt,
+    this.botId,
+    this.botName,
   });
 
   final String messageId;
@@ -172,11 +310,14 @@ class SseToolApprovalRequiredEvent extends SseEvent {
   final String name;
   final Object? arguments;
   final String? expiresAt;
+  final String? botId;
+  final String? botName;
 }
 
 class SseToolCallResultEvent extends SseEvent {
   const SseToolCallResultEvent({
     super.id,
+    super.seq,
     required this.messageId,
     required this.toolCallId,
     required this.name,
@@ -187,6 +328,13 @@ class SseToolCallResultEvent extends SseEvent {
     this.outputFileId,
     this.durationMs,
     this.finishedAt,
+    this.botId,
+    this.botName,
+    this.delegationId,
+    this.targetBotId,
+    this.targetBotName,
+    this.mode,
+    this.delegationStatus,
   });
 
   final String messageId;
@@ -199,50 +347,122 @@ class SseToolCallResultEvent extends SseEvent {
   final String? outputFileId;
   final int? durationMs;
   final String? finishedAt;
+  final String? botId;
+  final String? botName;
+  final String? delegationId;
+  final String? targetBotId;
+  final String? targetBotName;
+  final String? mode;
+  final String? delegationStatus;
+}
+
+class SseDelegationUpdateEvent extends SseEvent {
+  const SseDelegationUpdateEvent({
+    super.id,
+    super.seq,
+    required this.delegationId,
+    this.messageId,
+    this.toolCallId,
+    this.callerBotId,
+    this.targetBotId,
+    this.targetBotName,
+    this.targetConversationId,
+    this.mode,
+    required this.status,
+    this.responseText,
+    this.error,
+    this.durationMs,
+  });
+
+  final String delegationId;
+  final String? messageId;
+  final String? toolCallId;
+  final String? callerBotId;
+  final String? targetBotId;
+  final String? targetBotName;
+  final String? targetConversationId;
+  final String? mode;
+  final String status;
+  final String? responseText;
+  final String? error;
+  final int? durationMs;
 }
 
 class SseMessageEndEvent extends SseEvent {
   const SseMessageEndEvent({
     super.id,
+    super.seq,
     required this.messageId,
     required this.finishReason,
     this.usage,
     this.notice,
+    this.botId,
+    this.botName,
   });
 
   final String messageId;
   final String finishReason;
   final Map<String, dynamic>? usage;
   final String? notice;
+  final String? botId;
+  final String? botName;
+}
+
+class SseRoomRunEndEvent extends SseEvent {
+  const SseRoomRunEndEvent({
+    super.id,
+    super.seq,
+    required this.roomId,
+    required this.turnsExecuted,
+    required this.stopped,
+    required this.status,
+  });
+
+  final String roomId;
+  final int turnsExecuted;
+  final bool stopped;
+  /// 'completed' | 'stopped' | 'partial_error' | 'failed'
+  final String status;
 }
 
 class SseErrorEvent extends SseEvent {
   const SseErrorEvent({
     super.id,
+    super.seq,
     this.messageId,
     this.code,
     required this.message,
+    this.botId,
+    this.botName,
   });
 
   final String? messageId;
   final String? code;
   final String message;
+  final String? botId;
+  final String? botName;
 }
 
 class SseNoticeEvent extends SseEvent {
   const SseNoticeEvent({
     super.id,
+    super.seq,
     this.messageId,
     required this.message,
+    this.botId,
+    this.botName,
   });
 
   final String? messageId;
   final String message;
+  final String? botId;
+  final String? botName;
 }
 
 class SseUnknownEvent extends SseEvent {
   const SseUnknownEvent({
     super.id,
+    super.seq,
     required this.eventType,
     required this.rawData,
   });
