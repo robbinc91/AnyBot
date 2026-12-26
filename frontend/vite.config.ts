@@ -7,6 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa'
 // Backend URL for the dev-server proxy (override with VITE_DEV_API_TARGET).
 const apiTarget = process.env.VITE_DEV_API_TARGET ?? 'http://localhost:8000'
 
+const apiNetworkOnlyMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] as const
+
 export default defineConfig({
   plugins: [
     react(),
@@ -49,18 +51,11 @@ export default defineConfig({
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
         // ADR-004: API traffic (REST + SSE) is always network-only; chat data is never cached.
-        runtimeCaching: [
-          {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
-            handler: 'NetworkOnly',
-            method: 'GET',
-          },
-          {
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
-            handler: 'NetworkOnly',
-            method: 'POST',
-          },
-        ],
+        runtimeCaching: apiNetworkOnlyMethods.map((method) => ({
+          urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith('/api/'),
+          handler: 'NetworkOnly',
+          method,
+        })),
       },
       devOptions: {
         enabled: false,
@@ -80,5 +75,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: false,
+    setupFiles: ['./src/test/setup.ts'],
+    css: false,
   },
 })

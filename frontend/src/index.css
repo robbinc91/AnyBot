@@ -1,1 +1,221 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-indigo-500);
+    outline-offset: 2px;
+  }
+}
+
+/* Syntax highlighting colors (highlight.js tokens) tuned for light and dark themes */
+.hljs {
+  color: #1e293b;
+  background: transparent;
+}
+.hljs-comment,
+.hljs-quote {
+  color: #64748b;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #7c3aed;
+}
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-tag .hljs-attr {
+  color: #0284c7;
+}
+.hljs-string,
+.hljs-doctag {
+  color: #059669;
+}
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #2563eb;
+}
+.hljs-type,
+.hljs-class .hljs-title {
+  color: #d97706;
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-name {
+  color: #0d9488;
+}
+.hljs-built_in,
+.hljs-builtin-name {
+  color: #db2777;
+}
+.hljs-deletion {
+  color: #dc2626;
+  background-color: rgba(220, 38, 38, 0.1);
+}
+.hljs-addition {
+  color: #16a34a;
+  background-color: rgba(22, 163, 74, 0.1);
+}
+
+.dark .hljs {
+  color: #e2e8f0;
+}
+.dark .hljs-comment,
+.dark .hljs-quote {
+  color: #94a3b8;
+}
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-subst {
+  color: #c4b5fd;
+}
+.dark .hljs-number,
+.dark .hljs-literal,
+.dark .hljs-variable,
+.dark .hljs-template-variable,
+.dark .hljs-tag .hljs-attr {
+  color: #7dd3fc;
+}
+.dark .hljs-string,
+.dark .hljs-doctag {
+  color: #6ee7b7;
+}
+.dark .hljs-title,
+.dark .hljs-section,
+.dark .hljs-selector-id {
+  color: #93c5fd;
+}
+.dark .hljs-type,
+.dark .hljs-class .hljs-title {
+  color: #fcd34d;
+}
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-name {
+  color: #5eead4;
+}
+.dark .hljs-built_in,
+.dark .hljs-builtin-name {
+  color: #f9a8d4;
+}
+.dark .hljs-deletion {
+  color: #fca5a5;
+  background-color: rgba(239, 68, 68, 0.15);
+}
+.dark .hljs-addition {
+  color: #86efac;
+  background-color: rgba(34, 197, 94, 0.15);
+}
+
+/* Subtle markdown prose rules */
+.anybot-markdown p + p,
+.anybot-markdown ul + p,
+.anybot-markdown ol + p,
+.anybot-markdown pre + p,
+.anybot-markdown blockquote + p,
+.anybot-markdown table + p {
+  margin-top: 0.65rem;
+}
+.anybot-markdown h1 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  margin-top: 1rem;
+  margin-bottom: 0.45rem;
+}
+.anybot-markdown h2 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin-top: 0.9rem;
+  margin-bottom: 0.4rem;
+}
+.anybot-markdown h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin-top: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+.anybot-markdown h1:first-child,
+.anybot-markdown h2:first-child,
+.anybot-markdown h3:first-child {
+  margin-top: 0;
+}
+.anybot-markdown ul {
+  list-style: disc;
+  padding-left: 1.4rem;
+  margin: 0.45rem 0;
+}
+.anybot-markdown ol {
+  list-style: decimal;
+  padding-left: 1.4rem;
+  margin: 0.45rem 0;
+}
+.anybot-markdown li + li {
+  margin-top: 0.2rem;
+}
+.anybot-markdown blockquote {
+  border-left: 3px solid var(--color-indigo-400);
+  padding-left: 0.85rem;
+  margin: 0.6rem 0;
+  opacity: 0.9;
+}
+.anybot-markdown a {
+  color: var(--color-indigo-600);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dark .anybot-markdown a {
+  color: var(--color-indigo-400);
+}
+.anybot-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65rem 0;
+  font-size: 0.875rem;
+}
+.anybot-markdown th,
+.anybot-markdown td {
+  border: 1px solid var(--color-slate-300);
+  padding: 0.4rem 0.65rem;
+  text-align: left;
+}
+.dark .anybot-markdown th,
+.dark .anybot-markdown td {
+  border-color: var(--color-slate-700);
+}
+.anybot-markdown th {
+  font-weight: 600;
+  background-color: var(--color-slate-100);
+}
+.dark .anybot-markdown th {
+  background-color: var(--color-slate-800);
+}
+.anybot-markdown hr {
+  margin: 0.9rem 0;
+  border-color: var(--color-slate-200);
+}
+.dark .anybot-markdown hr {
+  border-color: var(--color-slate-800);
+}
+
+/* Streaming caret */
+@keyframes anybot-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.anybot-cursor::after {
+  content: '▍';
+  display: inline-block;
+  margin-left: 1px;
+  color: var(--color-indigo-500);
+  animation: anybot-blink 1s step-end infinite;
+}
