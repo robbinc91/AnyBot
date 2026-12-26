@@ -28,12 +28,22 @@ export interface AuthTokenResponse {
   user: User
 }
 
+export type WebSearchBackend = 'none' | 'searxng' | 'brave' | 'tavily' | 'serper'
+
 export interface AdminSettings {
   allow_registration: boolean
   max_upload_bytes: number
   allow_user_local_providers?: boolean
   default_provider_id: string | null
   default_model_id: string | null
+  web_search_backend?: WebSearchBackend
+  web_search_base_url?: string | null
+  web_search_api_key?: string | null
+  web_search_api_key_hint?: string | null
+  sandbox_cpu_limit?: number | null
+  sandbox_memory_mb?: number | null
+  sandbox_timeout_seconds?: number | null
+  memory_injection_budget?: number | null
   [key: string]: unknown
 }
 
@@ -175,7 +185,15 @@ export type MessageStatus =
   | 'error'
   | 'awaiting_approval'
 
-export type ToolCallStatus = 'running' | 'done' | 'error' | 'awaiting_approval' | 'denied'
+export type ToolCallStatus =
+  | 'running'
+  | 'done'
+  | 'error'
+  | 'awaiting_approval'
+  | 'pending'
+  | 'approved'
+  | 'denied'
+  | 'expired'
 
 export interface ToolCallItem {
   id: string
@@ -336,4 +354,172 @@ export interface UserProfileUpdateInput {
   timezone?: string
   current_password?: string
   new_password?: string
+}
+
+// ---- Milestone 2: Approvals ----
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired'
+
+export interface ToolApproval {
+  id: string
+  user_id?: string
+  conversation_id?: string
+  message_id?: string
+  tool_call_id: string
+  tool_name: string
+  arguments: Record<string, unknown> | string | null
+  status: ApprovalStatus
+  decided_at?: string | null
+  expires_at?: string | null
+  created_at?: string
+}
+
+export interface ApprovalDecisionResponse {
+  id?: string
+  status?: ApprovalStatus
+  approval_id?: string
+  decided_at?: string | null
+  [key: string]: unknown
+}
+
+// ---- Milestone 2: Persistent Memory ----
+export type MemoryScope = 'global' | 'bot'
+export type MemorySource = 'user' | 'tool'
+
+export interface Memory {
+  id: string
+  user_id: string
+  bot_id: string | null
+  scope: MemoryScope
+  content: string
+  tags: string[]
+  source: MemorySource
+  created_at: string
+  updated_at: string
+}
+
+export interface MemoryCreateInput {
+  scope: MemoryScope
+  bot_id?: string | null
+  content: string
+  tags?: string[]
+}
+
+export interface MemoryUpdateInput {
+  content?: string
+  tags?: string[]
+  scope?: MemoryScope
+  bot_id?: string | null
+}
+
+// ---- Milestone 2: Scheduled Routines ----
+export type RoutineScheduleType = 'cron' | 'interval' | 'once'
+export type RoutineDeliveryMode = 'dedicated' | 'existing'
+export type RoutineRunStatus = 'running' | 'success' | 'failed' | 'skipped'
+
+export interface Routine {
+  id: string
+  user_id: string
+  bot_id: string
+  name: string
+  prompt: string
+  schedule_type: RoutineScheduleType
+  schedule_expr: string
+  timezone: string
+  delivery_mode: RoutineDeliveryMode
+  conversation_id: string | null
+  is_paused: boolean
+  next_run_at: string | null
+  last_run_at: string | null
+  last_status: RoutineRunStatus | string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RoutineCreateInput {
+  bot_id: string
+  name: string
+  prompt: string
+  schedule_type: RoutineScheduleType
+  schedule_expr: string
+  timezone: string
+  delivery_mode: RoutineDeliveryMode
+  conversation_id?: string | null
+}
+
+export interface RoutineUpdateInput {
+  bot_id?: string
+  name?: string
+  prompt?: string
+  schedule_type?: RoutineScheduleType
+  schedule_expr?: string
+  timezone?: string
+  delivery_mode?: RoutineDeliveryMode
+  conversation_id?: string | null
+  is_paused?: boolean
+}
+
+export interface RoutineRun {
+  id: string
+  routine_id: string
+  conversation_id: string | null
+  message_id: string | null
+  status: RoutineRunStatus | string
+  started_at: string
+  finished_at: string | null
+  duration_ms: number | null
+  output_summary: string | null
+  error_message: string | null
+}
+
+// ---- Milestone 2: MCP Servers ----
+export type McpTransport = 'streamable-http' | 'sse' | 'stdio'
+export type McpScope = 'personal' | 'server'
+export type McpHealthStatus = 'healthy' | 'degraded' | 'error' | 'unknown' | string
+
+export interface McpServer {
+  id: string
+  user_id: string | null
+  scope: McpScope
+  name: string
+  transport: McpTransport
+  url: string | null
+  command: string | null
+  args: string[]
+  has_headers: boolean
+  has_env: boolean
+  health_status: McpHealthStatus
+  last_error: string | null
+  tool_count: number
+  last_refreshed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface McpServerCreateInput {
+  name: string
+  transport: McpTransport
+  scope?: McpScope
+  url?: string | null
+  command?: string | null
+  args?: string[]
+  headers?: Record<string, string>
+  env?: Record<string, string>
+}
+
+export interface McpServerUpdateInput {
+  name?: string
+  transport?: McpTransport
+  scope?: McpScope
+  url?: string | null
+  command?: string | null
+  args?: string[]
+  headers?: Record<string, string>
+  env?: Record<string, string>
+}
+
+export interface McpTool {
+  name: string
+  namespaced_name: string
+  description: string | null
+  input_schema: Record<string, unknown> | null
 }

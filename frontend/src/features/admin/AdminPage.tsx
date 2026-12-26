@@ -4,7 +4,7 @@ import { Navigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Plus, Shield, UserCheck, UserX } from 'lucide-react'
 import { adminApi, providersApi } from '../../api/endpoints'
-import type { AdminSettings, User, UserRole } from '../../types/api'
+import type { AdminSettings, User, UserRole, WebSearchBackend } from '../../types/api'
 import { useAuthStore } from '../../stores/authStore'
 import { useUiStore } from '../../stores/uiStore'
 import { formatDateTime } from '../../lib/format'
@@ -103,14 +103,43 @@ export function AdminPage() {
   })
 
   const saveSettingsMutation = useMutation({
-    mutationFn: () =>
-      adminApi.updateSettings({
+    mutationFn: () => {
+      const apiKeyRaw =
+        typeof settingsEdits.web_search_api_key === 'string'
+          ? settingsEdits.web_search_api_key.trim()
+          : ''
+      const payload: Partial<AdminSettings> = {
         allow_registration: Boolean(settingsDraft.allow_registration),
         max_upload_bytes: Number(settingsDraft.max_upload_bytes ?? 26214400),
         allow_user_local_providers: Boolean(settingsDraft.allow_user_local_providers),
         default_provider_id: settingsDraft.default_provider_id || null,
         default_model_id: settingsDraft.default_model_id || null,
-      }),
+        web_search_backend: (settingsDraft.web_search_backend ?? 'none') as WebSearchBackend,
+        web_search_base_url: settingsDraft.web_search_base_url?.trim() || null,
+        sandbox_cpu_limit:
+          settingsDraft.sandbox_cpu_limit !== undefined && settingsDraft.sandbox_cpu_limit !== null
+            ? Number(settingsDraft.sandbox_cpu_limit)
+            : null,
+        sandbox_memory_mb:
+          settingsDraft.sandbox_memory_mb !== undefined && settingsDraft.sandbox_memory_mb !== null
+            ? Number(settingsDraft.sandbox_memory_mb)
+            : null,
+        sandbox_timeout_seconds:
+          settingsDraft.sandbox_timeout_seconds !== undefined &&
+          settingsDraft.sandbox_timeout_seconds !== null
+            ? Number(settingsDraft.sandbox_timeout_seconds)
+            : null,
+        memory_injection_budget:
+          settingsDraft.memory_injection_budget !== undefined &&
+          settingsDraft.memory_injection_budget !== null
+            ? Number(settingsDraft.memory_injection_budget)
+            : null,
+      }
+      if (apiKeyRaw) {
+        payload.web_search_api_key = apiKeyRaw
+      }
+      return adminApi.updateSettings(payload)
+    },
     onSuccess: () => {
       setSettingsEdits({})
       void queryClient.invalidateQueries({ queryKey: ['admin-settings'] })
@@ -406,6 +435,160 @@ export function AdminPage() {
                     placeholder="gpt-4o"
                     className="mt-1"
                   />
+                </div>
+              </div>
+
+              {/* Web Search Backend (M2) */}
+              <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Web Search Backend
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <Label htmlFor="settings-web-search-backend">Search backend</Label>
+                    <Select
+                      id="settings-web-search-backend"
+                      value={settingsDraft.web_search_backend ?? 'none'}
+                      onChange={(e) =>
+                        setSettingsEdits((s) => ({
+                          ...s,
+                          web_search_backend: e.target.value as WebSearchBackend,
+                        }))
+                      }
+                      className="mt-1"
+                    >
+                      <option value="none">Disabled</option>
+                      <option value="searxng">SearXNG</option>
+                      <option value="brave">Brave Search</option>
+                      <option value="tavily">Tavily</option>
+                      <option value="serper">Serper</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label htmlFor="settings-web-search-url">Base URL (SearXNG / custom)</Label>
+                    <Input
+                      id="settings-web-search-url"
+                      value={settingsDraft.web_search_base_url ?? ''}
+                      onChange={(e) =>
+                        setSettingsEdits((s) => ({
+                          ...s,
+                          web_search_base_url: e.target.value || null,
+                        }))
+                      }
+                      placeholder="http://searxng:8080"
+                      className="mt-1 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="settings-web-search-key">API key (write-only)</Label>
+                    <Input
+                      id="settings-web-search-key"
+                      type="password"
+                      value={(settingsEdits.web_search_api_key as string | undefined) ?? ''}
+                      onChange={(e) =>
+                        setSettingsEdits((s) => ({
+                          ...s,
+                          web_search_api_key: e.target.value,
+                        }))
+                      }
+                      placeholder={
+                        settings?.web_search_api_key_hint
+                          ? `Saved: ${settings.web_search_api_key_hint}`
+                          : 'Enter new API key…'
+                      }
+                      className="mt-1 font-mono text-xs"
+                    />
+                    {settings?.web_search_api_key_hint && (
+                      <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                        Current key: <span className="font-mono">{settings.web_search_api_key_hint}</span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sandbox Limits & Memory Budget (M2) */}
+              <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Sandbox Limits &amp; Memory
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <div>
+                    <Label htmlFor="settings-sandbox-cpu">Sandbox CPU limit</Label>
+                    <Input
+                      id="settings-sandbox-cpu"
+                      type="number"
+                      step="0.25"
+                      min={0.25}
+                      max={16}
+                      value={settingsDraft.sandbox_cpu_limit ?? ''}
+                      onChange={(e) =>
+                        setSettingsEdits((s) => ({
+                          ...s,
+                          sandbox_cpu_limit: e.target.value === '' ? null : Number(e.target.value),
+                        }))
+                      }
+                      placeholder="1"
+                      className="mt-1"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="settings-sandbox-memory">Sandbox memory (MB)</Label>
+                    <Input
+                      id="settings-sandbox-memory"
+                      type="number"
+                      min={64}
+                      max={16384}
+                      step={64}
+                      value={settingsDraft.sandbox_memory_mb ?? ''}
+                      onChange={(e) =>
+                        setSettingsEdits((s) => ({
+                          ...s,
+                          sandbox_memory_mb: e.target.value === '' ? null : Number(e.target.value),
+                        }))
+                      }
+                      placeholder="512"
+                      className="mt-1"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="settings-sandbox-timeout">Sandbox timeout (s)</Label>
+                    <Input
+                      id="settings-sandbox-timeout"
+                      type="number"
+                      min={5}
+                      max={600}
+                      value={settingsDraft.sandbox_timeout_seconds ?? ''}
+                      onChange={(e) =>
+                        setSettingsEdits((s) => ({
+                          ...s,
+                          sandbox_timeout_seconds:
+                            e.target.value === '' ? null : Number(e.target.value),
+                        }))
+                      }
+                      placeholder="60"
+                      className="mt-1"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="settings-memory-budget">Memory injection budget</Label>
+                    <Input
+                      id="settings-memory-budget"
+                      type="number"
+                      min={0}
+                      max={50000}
+                      value={settingsDraft.memory_injection_budget ?? ''}
+                      onChange={(e) =>
+                        setSettingsEdits((s) => ({
+                          ...s,
+                          memory_injection_budget:
+                            e.target.value === '' ? null : Number(e.target.value),
+                        }))
+                      }
+                      placeholder="10"
+                      className="mt-1"
+                    />
+                  </div>
                 </div>
               </div>
 

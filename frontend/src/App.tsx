@@ -9,6 +9,9 @@ import { RegisterPage } from './features/auth/RegisterPage'
 import { ChangePasswordPage } from './features/auth/ChangePasswordPage'
 import { ChatPage } from './features/chat/ChatPage'
 import { BotsPage } from './features/bots/BotsPage'
+import { MemoriesPage } from './features/memories/MemoriesPage'
+import { RoutinesPage } from './features/routines/RoutinesPage'
+import { McpPage } from './features/mcp/McpPage'
 import { ProvidersPage } from './features/providers/ProvidersPage'
 import { AdminPage } from './features/admin/AdminPage'
 import { ProfilePage } from './features/profile/ProfilePage'
@@ -51,6 +54,9 @@ export default function App() {
           <Route path="/" element={<ChatPage />} />
           <Route path="/c/:conversationId" element={<ChatPage />} />
           <Route path="/bots" element={<BotsPage />} />
+          <Route path="/memories" element={<MemoriesPage />} />
+          <Route path="/routines" element={<RoutinesPage />} />
+          <Route path="/mcp" element={<McpPage />} />
           <Route path="/providers" element={<ProvidersPage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/profile" element={<ProfilePage />} />

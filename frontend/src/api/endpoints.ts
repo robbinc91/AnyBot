@@ -12,7 +12,15 @@ import type {
   ConversationCreateInput,
   ConversationUpdateInput,
   FileRecord,
+  ApprovalDecisionResponse,
   LLMProvider,
+  McpServer,
+  McpServerCreateInput,
+  McpServerUpdateInput,
+  McpTool,
+  Memory,
+  MemoryCreateInput,
+  MemoryUpdateInput,
   Message,
   ModelInfo,
   ProviderCreateInput,
@@ -20,7 +28,12 @@ import type {
   ProviderUpdateInput,
   SetupStatus,
   SseEvent,
+  Routine,
+  RoutineCreateInput,
+  RoutineRun,
+  RoutineUpdateInput,
   SystemHealth,
+  ToolApproval,
   User,
   UserProfileUpdateInput,
 } from '../types/api'
@@ -275,4 +288,112 @@ export async function downloadAuthenticatedFile(file: Pick<FileRecord, 'id' | 'o
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+}
+
+// ---- Approvals (M2) ----
+export const approvalsApi = {
+  list: (status?: string) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+    return apiFetch<ToolApproval[]>(`/api/v1/approvals${qs}`)
+  },
+  approve: (approvalId: string) =>
+    apiFetch<ApprovalDecisionResponse>(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/approve`,
+      { method: 'POST' },
+    ),
+  deny: (approvalId: string) =>
+    apiFetch<ApprovalDecisionResponse>(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/deny`,
+      { method: 'POST' },
+    ),
+}
+
+// ---- Memories (M2) ----
+export const memoriesApi = {
+  list: (params?: { scope?: 'global' | 'bot'; bot_id?: string; q?: string }) => {
+    const search = new URLSearchParams()
+    if (params?.scope) search.set('scope', params.scope)
+    if (params?.bot_id) search.set('bot_id', params.bot_id)
+    if (params?.q?.trim()) search.set('q', params.q.trim())
+    const qs = search.toString()
+    return apiFetch<Memory[]>(`/api/v1/memories${qs ? `?${qs}` : ''}`)
+  },
+  get: (memoryId: string) =>
+    apiFetch<Memory>(`/api/v1/memories/${encodeURIComponent(memoryId)}`),
+  create: (body: MemoryCreateInput) =>
+    apiFetch<Memory>('/api/v1/memories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  update: (memoryId: string, body: MemoryUpdateInput) =>
+    apiFetch<Memory>(`/api/v1/memories/${encodeURIComponent(memoryId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  delete: (memoryId: string) =>
+    apiFetch<void>(`/api/v1/memories/${encodeURIComponent(memoryId)}`, {
+      method: 'DELETE',
+    }),
+}
+
+// ---- Routines (M2) ----
+export const routinesApi = {
+  list: () => apiFetch<Routine[]>('/api/v1/routines'),
+  get: (routineId: string) =>
+    apiFetch<Routine>(`/api/v1/routines/${encodeURIComponent(routineId)}`),
+  create: (body: RoutineCreateInput) =>
+    apiFetch<Routine>('/api/v1/routines', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  update: (routineId: string, body: RoutineUpdateInput) =>
+    apiFetch<Routine>(`/api/v1/routines/${encodeURIComponent(routineId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  delete: (routineId: string) =>
+    apiFetch<void>(`/api/v1/routines/${encodeURIComponent(routineId)}`, {
+      method: 'DELETE',
+    }),
+  pause: (routineId: string) =>
+    apiFetch<Routine>(`/api/v1/routines/${encodeURIComponent(routineId)}/pause`, {
+      method: 'POST',
+    }),
+  resume: (routineId: string) =>
+    apiFetch<Routine>(`/api/v1/routines/${encodeURIComponent(routineId)}/resume`, {
+      method: 'POST',
+    }),
+  runNow: (routineId: string) =>
+    apiFetch<RoutineRun>(`/api/v1/routines/${encodeURIComponent(routineId)}/run`, {
+      method: 'POST',
+    }),
+  listRuns: (routineId: string) =>
+    apiFetch<RoutineRun[]>(`/api/v1/routines/${encodeURIComponent(routineId)}/runs`),
+}
+
+// ---- MCP Servers (M2) ----
+export const mcpApi = {
+  listServers: () => apiFetch<McpServer[]>('/api/v1/mcp/servers'),
+  getServer: (serverId: string) =>
+    apiFetch<McpServer>(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}`),
+  createServer: (body: McpServerCreateInput) =>
+    apiFetch<McpServer>('/api/v1/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateServer: (serverId: string, body: McpServerUpdateInput) =>
+    apiFetch<McpServer>(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteServer: (serverId: string) =>
+    apiFetch<void>(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'DELETE',
+    }),
+  refreshServer: (serverId: string) =>
+    apiFetch<McpServer>(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/refresh`, {
+      method: 'POST',
+    }),
+  listTools: (serverId: string) =>
+    apiFetch<McpTool[]>(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/tools`),
 }

@@ -1,8 +1,9 @@
 import type { FormEvent } from 'react'
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  AlertTriangle,
   Bot as BotIcon,
   Copy,
   MessageSquare,
@@ -10,7 +11,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react'
-import { botsApi, conversationsApi, providersApi } from '../../api/endpoints'
+import { botsApi, conversationsApi, mcpApi, providersApi } from '../../api/endpoints'
 import type { Bot, BotCreateInput, ExecutionPolicy } from '../../types/api'
 import { useUiStore } from '../../stores/uiStore'
 import { AppShell } from '../../components/layout/AppShell'
@@ -33,6 +34,7 @@ interface BotFormState {
   memory: boolean
   shell: boolean
   web_search: boolean
+  mcp_server_ids: string[]
 }
 
 const emptyForm: BotFormState = {
@@ -47,6 +49,7 @@ const emptyForm: BotFormState = {
   memory: false,
   shell: false,
   web_search: false,
+  mcp_server_ids: [],
 }
 
 export function BotsPage() {
@@ -79,6 +82,13 @@ export function BotsPage() {
     enabled: formOpen && Boolean(form.provider_id),
   })
 
+  const { data: mcpServers = [] } = useQuery({
+    queryKey: ['mcp-servers'],
+    queryFn: mcpApi.listServers,
+    enabled: formOpen,
+    retry: false,
+  })
+
   const openCreate = () => {
     setEditingBot(null)
     setForm({
@@ -103,6 +113,9 @@ export function BotsPage() {
       memory: Boolean(bot.enabled_tools?.memory),
       shell: Boolean(bot.enabled_tools?.shell),
       web_search: Boolean(bot.enabled_tools?.web_search),
+      mcp_server_ids: Array.isArray(bot.enabled_tools?.mcp_server_ids)
+        ? [...bot.enabled_tools.mcp_server_ids]
+        : [],
     })
     setFormError(null)
     setFormOpen(true)
@@ -179,7 +192,7 @@ export function BotsPage() {
         memory: form.memory,
         shell: form.shell,
         web_search: form.web_search,
-        mcp_server_ids: editingBot?.enabled_tools?.mcp_server_ids ?? [],
+        mcp_server_ids: form.mcp_server_ids,
       },
     })
   }
@@ -250,6 +263,11 @@ export function BotsPage() {
                       {bot.enabled_tools?.memory && <Badge tone="emerald">Memory</Badge>}
                       {bot.enabled_tools?.shell && <Badge tone="amber">Shell</Badge>}
                       {bot.enabled_tools?.web_search && <Badge tone="indigo">Web Search</Badge>}
+                      {(bot.enabled_tools?.mcp_server_ids?.length ?? 0) > 0 && (
+                        <Badge tone="sky">
+                          MCP ({bot.enabled_tools.mcp_server_ids.length})
+                        </Badge>
+                      )}
                     </div>
 
                     <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
@@ -415,7 +433,7 @@ export function BotsPage() {
               />
             </div>
             <div>
-              <Label htmlFor="bot-policy">Execution Policy (M2)</Label>
+              <Label htmlFor="bot-policy">Execution Policy</Label>
               <Select
                 id="bot-policy"
                 value={form.execution_policy}
@@ -436,7 +454,7 @@ export function BotsPage() {
 
           <fieldset className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
             <legend className="px-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-              Tool toggles (active in Milestone 2)
+              Enabled tools
             </legend>
             <div className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-3">
               {(
@@ -462,6 +480,71 @@ export function BotsPage() {
                 </label>
               ))}
             </div>
+          </fieldset>
+
+          {form.execution_policy === 'auto_all' && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                <strong>Warning:</strong> Auto-approve all lets this bot run shell commands and
+                write files without asking for your confirmation. Use only for trusted workflows.
+              </span>
+            </div>
+          )}
+
+          <fieldset className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+            <div className="flex items-center justify-between px-1">
+              <legend className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                MCP Servers
+              </legend>
+              <Link
+                to="/mcp"
+                onClick={() => setFormOpen(false)}
+                className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+              >
+                Manage MCP
+              </Link>
+            </div>
+            {mcpServers.length === 0 ? (
+              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                No MCP servers registered yet.
+              </p>
+            ) : (
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {mcpServers.map((server) => {
+                  const checked = form.mcp_server_ids.includes(server.id)
+                  return (
+                    <label
+                      key={server.id}
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800/60"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setForm((f) => ({
+                              ...f,
+                              mcp_server_ids: e.target.checked
+                                ? [...f.mcp_server_ids, server.id]
+                                : f.mcp_server_ids.filter((id) => id !== server.id),
+                            }))
+                          }}
+                          className="rounded accent-indigo-600"
+                        />
+                        <span className="truncate">{server.name}</span>
+                      </span>
+                      <Badge tone="slate" className="shrink-0 text-[10px]">
+                        {server.tool_count ?? 0} tools
+                      </Badge>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
           </fieldset>
 
           <FieldError message={formError} />

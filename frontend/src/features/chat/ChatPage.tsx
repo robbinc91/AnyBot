@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MessageSquarePlus, Sparkles } from 'lucide-react'
 import {
   adminApi,
+  approvalsApi,
   botsApi,
   conversationsApi,
   providersApi,
@@ -21,11 +22,18 @@ import { Badge } from '../../components/ui/Badge'
 import { Spinner } from '../../components/ui/Spinner'
 import { BotAvatar } from '../../components/common/BotAvatar'
 
-function upsertToolCall(list: ToolCallItem[], next: ToolCallItem): ToolCallItem[] {
+function upsertToolCall(list: ToolCallItem[], next: Partial<ToolCallItem> & { id: string; name: string; status: ToolCallItem['status'] }): ToolCallItem[] {
   const idx = list.findIndex((t) => t.id === next.id)
-  if (idx === -1) return [...list, next]
+  if (idx === -1) {
+    return [...list, { arguments: null, ...next }]
+  }
   const copy = [...list]
-  copy[idx] = { ...copy[idx], ...next }
+  const existing = copy[idx]
+  copy[idx] = {
+    ...existing,
+    ...next,
+    arguments: next.arguments !== undefined ? next.arguments : existing.arguments,
+  }
   return copy
 }
 
@@ -175,10 +183,50 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
   })
 
   // Derive displayed messages cleanly by merging server history with live local updates.
-  const messages = useMemo(
+  const rawMessages = useMemo(
     () => mergeMessages(initialMessages, localMessages),
     [initialMessages, localMessages],
   )
+
+  const needsApprovalLookup = useMemo(
+    () =>
+      rawMessages.some((m) =>
+        m.tool_calls?.some(
+          (tc) =>
+            (tc.status === 'awaiting_approval' || tc.status === 'pending') &&
+            !tc.approval_id,
+        ),
+      ),
+    [rawMessages],
+  )
+
+  const { data: pendingApprovals = [] } = useQuery({
+    queryKey: ['approvals', 'pending'],
+    queryFn: () => approvalsApi.list('pending'),
+    enabled: needsApprovalLookup,
+    retry: false,
+  })
+
+  const messages = useMemo(() => {
+    if (pendingApprovals.length === 0) return rawMessages
+    const byToolCallId = new Map(pendingApprovals.map((a) => [a.tool_call_id, a]))
+    return rawMessages.map((m) => {
+      if (!m.tool_calls || m.tool_calls.length === 0) return m
+      let changed = false
+      const updated = m.tool_calls.map((tc) => {
+        const approval = byToolCallId.get(tc.id)
+        if (!approval || tc.approval_id) return tc
+        changed = true
+        return {
+          ...tc,
+          approval_id: approval.id,
+          expires_at: approval.expires_at ?? tc.expires_at ?? null,
+          arguments: tc.arguments ?? approval.arguments,
+        }
+      })
+      return changed ? { ...m, tool_calls: updated } : m
+    })
+  }, [rawMessages, pendingApprovals])
 
   const maxSeq = useMemo(
     () => messages.reduce((acc, m) => Math.max(acc, m.seq ?? 0), 0),
@@ -360,7 +408,6 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
                     tool_calls: upsertToolCall(m.tool_calls, {
                       id: d.tool_call_id,
                       name: d.name,
-                      arguments: null,
                       status: d.status,
                       output: d.output,
                       error: d.error ?? null,
@@ -610,6 +657,35 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
     }
   }, [conversationId, isStopping, streamingMsgId])
 
+  const handleApprovalDecision = useCallback(
+    (
+      messageId: string,
+      toolCallId: string,
+      _approvalId: string,
+      decision: 'approved' | 'denied' | 'expired',
+    ) => {
+      setLocalMessages((prev) => {
+        const exists = prev.some((m) => m.id === messageId)
+        const base = exists
+          ? prev
+          : messages.filter((m) => m.id === messageId).concat(prev)
+        return base.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                tool_calls: m.tool_calls.map((tc) =>
+                  tc.id === toolCallId ? { ...tc, status: decision } : tc,
+                ),
+              }
+            : m,
+        )
+      })
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      void queryClient.invalidateQueries({ queryKey: ['messages', conversationId] })
+    },
+    [conversationId, messages, queryClient],
+  )
+
   const maxUploadBytes =
     typeof adminSettings?.max_upload_bytes === 'number'
       ? adminSettings.max_upload_bytes
@@ -667,6 +743,7 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
                   message={msg}
                   botName={bot?.name ?? 'Assistant'}
                   botAvatar={bot?.avatar_icon}
+                  onApprovalDecision={handleApprovalDecision}
                 />
               ))}
               <div ref={scrollEndRef} />
