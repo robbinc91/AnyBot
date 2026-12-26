@@ -20,8 +20,8 @@ To deliver a working, testable product early while covering every requested feat
 
 - **Milestone 1 (P0 — Core Platform & PWA MVP)** *(Completed — `v0.1.0-m1`)*: Multi-user auth, LLM provider management (cloud + local), custom bots/agents, streaming chat, file uploads, Docker deployment, and installable PWA.
 - **Milestone 2 (P0 — Agentic Capabilities)** *(Completed — `v0.2.0-m2`)*: Persistent memory, sandboxed server-side tool/shell execution, web search & fetch, scheduled routines, and MCP integrations.
-- **Milestone 3 (P1 — Native Clients)** *(In Progress)*: Native Android client first, then native Windows desktop client, with full M1+M2 feature parity against the self-hosted `/api/v1` backend.
-- **Milestone 4 (P1 — Multi-Bot Collaboration)** *(Queued next, right after Milestone 3)*: Direct bot-to-bot messaging/delegation tools and multi-bot group chat rooms within a user's workspace.
+- **Milestone 3 (P1 — Native Clients)** *(Completed — `v0.3.0-m3`)*: Native Android client first, then native Windows desktop client, with full M1+M2 feature parity against the self-hosted `/api/v1` backend.
+- **Milestone 4 (P1 — Multi-Bot Collaboration)** *(In Progress)*: Direct bot-to-bot messaging/delegation tools and multi-bot group chat rooms within a user's workspace, across backend, PWA, and Flutter native clients.
 - **Backlog (P2 — Future Enhancements):** Voice input/output & live voice calls, push notifications via WebPush/FCM, usage/cost dashboards.
 
 ---
@@ -210,16 +210,33 @@ To deliver a working, testable product early while covering every requested feat
 
 ---
 
-### 4.13 Multi-Bot Collaboration — Direct Messaging & Group Rooms (Milestone 4 — P1, Queued After M3)
+### 4.13 Multi-Bot Collaboration — Direct Messaging & Group Rooms (Milestone 4 — P1)
 
 **User Stories:**
-- As a User, I want my custom bots to message and delegate tasks to each other (1:1 bot-to-bot handoffs) so specialized bots can collaborate on complex work.
-- As a User, I want multi-bot group chat rooms where I can add several of my bots to one thread and let them coordinate or respond by mention/role.
+- As a User, I want my custom bots to message and delegate tasks to each other (1:1 bot-to-bot handoffs) so specialized bots can collaborate on complex work without manual copy-pasting.
+- As a User, I want multi-bot group chat rooms where I can add two or more of my bots to a shared thread, `@mention` specific bots or let them coordinate by role, and watch each bot stream its reply and tool calls clearly.
+- As a User, I want full multi-bot collaboration support in both the PWA and the Flutter native clients (Android and Windows) while keeping strict per-user isolation and loop/approval safety guardrails.
 
-**Planned Scope (detailed `AC-13.x` acceptance criteria to be finalized before M4 kickoff):**
-- Direct bot-to-bot messaging/delegation tool (sync/async handoff with structured payload, loop/depth limits, and visibility in chat/audit logs).
-- Multi-bot group chat rooms with participant management, mention/turn routing, and streaming replies per bot.
-- Strict tenant isolation: bots may only communicate with other bots owned by the same user (never across different users).
+#### 4.13.1 Direct 1:1 Bot-to-Bot Messaging & Delegation
+- [ ] **AC-13.1 (Per-Bot Opt-In, Allowlist & Strict Tenant Isolation):** Each bot supports a collaboration toggle (enabling bot-to-bot delegation) and an optional target-bot allowlist (empty = any other bot owned by the same user; non-empty = restricted to listed bot IDs). Server-side authorization enforces strict tenant isolation: a bot cannot list, message, or delegate to any bot owned by another user (`403`/`404` or permission error), and cannot delegate to itself.
+- [ ] **AC-13.2 (Structured Delegation Tool — Sync & Async Handoff):** Enabled bots expose a built-in `delegate_to_bot` (or `message_bot`) tool accepting `target_bot` (bot ID or unique name), `task`/`message`, optional `context`, and optional `mode` (`sync` default, running the target bot and returning its final reply as the tool output; `async`, queuing/delivering the handoff to the target bot's conversation/inbox and returning a handoff/run reference ID).
+- [ ] **AC-13.3 (Depth, Cycle & Timeout Guardrails):** Server enforces configurable guardrails on delegation chains: maximum delegation depth (default `3`, configurable via env/config), cycle detection blocking loops (e.g., `A -> B -> A`), and per-delegation timeout (default `120s`). Exceeding depth, forming a cycle, timing out, or hitting a target-bot failure returns a clean structured error to the calling bot without crashing the parent run.
+- [ ] **AC-13.4 (Delegation Visibility & Audit Trail):** Every bot-to-bot delegation is persisted in the database (caller bot, target bot, parent conversation/run, depth, task/context, mode, status, response/error, duration, timestamps) and rendered in the parent chat as an expandable tool-call / delegation card showing target bot name, live status (`running`/`completed`/`failed`/`timed_out`), input task, and returned output.
+- [ ] **AC-13.5 (Tool & Approval Policy During Delegation):** A delegated bot runs with its own system prompt, model/provider, memories, tools, and MCP servers, while never bypassing user approval gates: if a delegated bot invokes an approval-gated tool, either the approval request surfaces in the parent chat (pausing the delegated run until Approve/Deny/timeout) or the policy explicitly denies gated tools during delegation with a clear approval-required error returned to the bot.
+
+#### 4.13.2 Multi-Bot Group Chat Rooms
+- [ ] **AC-13.6 (Room CRUD & Participant Management):** Users can create, edit (title, optional room instructions, routing mode, max bot turns), and delete multi-bot group rooms containing `2+` bots owned by that user. Users can add or remove bot participants at any time while preserving existing message history. Strict tenant isolation blocks viewing, modifying, or adding another user's bots or rooms (`403`/`404`).
+- [ ] **AC-13.7 (Turn Routing & `@BotName` Mentions):** Group rooms support explicit `@BotName` mentions and configurable default routing when no bot is mentioned:
+  - **Mention-targeted:** When a user message contains one or more valid `@BotName` mentions, only the mentioned participant bot(s) respond (in mention order).
+  - **Default unmentioned routing:** Configurable per room as either `round_robin` / `all` (all participants take sequential turns) or `coordinator` (a designated lead bot responds first and may `@mention` or delegate to other room participants).
+- [ ] **AC-13.8 (Loop Prevention, Turn Caps & Stop Control):** Server enforces a hard cap on consecutive bot turns per user message (configurable per room, default `5`, hard ceiling `10`) to prevent infinite bot-to-bot loops. Clicking/tapping **Stop** immediately cancels the active bot stream and halts any remaining queued bot turns for that user message.
+- [ ] **AC-13.9 (Per-Bot Attributed Streaming & SSE Events):** Room SSE streams carry explicit speaker attribution (`bot_id`, `bot_name`, turn metadata) so clients render each bot's reply as a distinct, attributed message bubble (bot name/avatar/badge) persisted with `sender_bot_id` in message history, with run re-attach and reconnect handling matching 1:1 chats.
+- [ ] **AC-13.10 (Files, Vision & Tool-Call/Approval Cards in Rooms):** Users can upload/download files and images in group rooms (shared with participating bots, including vision inputs for vision-capable models), and participating bots can invoke their enabled tools with bot-attributed live tool-call cards and Approve/Deny controls inline in the room timeline.
+
+#### 4.13.3 Client Parity & Regression Safety
+- [ ] **AC-13.11 (PWA Group Rooms & Delegation UI):** The web PWA (`frontend/`) supports room CRUD and participant/routing settings, `@` mention autocomplete in the room composer, bot-attributed streaming messages, inline Stop and tool-approval cards, delegation cards in 1:1 and room chats, and bot-collaboration settings in the Bot editor.
+- [ ] **AC-13.12 (Flutter Native Client Parity — Android & Windows):** The Flutter app (`clients/anybot_app/`) provides full Milestone 4 parity on both Android (adaptive mobile layout) and Windows (multi-pane desktop layout + keyboard shortcuts): room CRUD, participant/routing configuration, `@` mention picker, bot-attributed streaming & re-attach, Stop control, files/tool approvals in rooms, delegation cards, and bot-collaboration settings.
+- [ ] **AC-13.13 (M1–M3 Regression Safety):** Existing 1:1 chats, single-bot routines, memories, files, MCP servers, and M1–M3 API/client behaviors remain backward-compatible with zero regressions across backend, PWA, and Flutter automated test suites.
 
 ---
 
