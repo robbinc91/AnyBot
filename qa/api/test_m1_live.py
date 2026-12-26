@@ -989,3 +989,44 @@ def test_11_persistence_across_restart(client: httpx.Client, state: dict[str, An
     combined = logs.stdout + logs.stderr
     for secret in (MOCK_SECRET_KEY, "sk-alice-key-1111", ADMIN_PW, USER_A_PW, USER_A_PW_TEMP, USER_B_PW):
         assert secret not in combined, f"SECRET LEAKED in container logs!"
+
+
+# ---------------------------------------------------------------------------
+# 12. BUG-002 regression: malformed (422) auth bodies must count toward the rate limit
+# ---------------------------------------------------------------------------
+BUG002_CASES = [
+    ("/api/v1/auth/login", {"bad": 1}),
+    ("/api/v1/auth/register", {"email": "bad@x.local", "username": "x", "password": "short"}),
+    ("/api/v1/auth/setup", {"bad": 1}),
+]
+
+
+@pytest.mark.parametrize("path,body", BUG002_CASES, ids=[c[0].rsplit("/", 1)[-1] for c in BUG002_CASES])
+def test_12_bug002_rate_limit_counts_malformed_bodies(client: httpx.Client, path: str, body: dict[str, Any]) -> None:
+    _redis_flush_rl()
+    results = []
+    for _ in range(15):
+        r = client.post(path, json=body)
+        results.append((r.status_code, r.headers.get("retry-after")))
+    first, last = results[:10], results[10:]
+    # 422 for schema-invalid bodies; setup may answer 409 once the instance is already set up.
+    assert all(s in (422, 409) for s, _ in first), f"{path}: requests 1-10 unexpected: {results}"
+    assert any(s == 422 for s, _ in first), f"{path}: probe bodies were not rejected as malformed: {results}"
+    assert all(s == 429 for s, _ in last), f"{path}: requests 11-15 not rate limited: {results}"
+    assert all(ra is not None and int(ra) >= 1 for _, ra in last), f"{path}: 429 missing Retry-After: {results}"
+    _redis_flush_rl()
+
+
+def test_13_bug002_rate_limit_counts_malformed_json(client: httpx.Client) -> None:
+    _redis_flush_rl()
+    results = []
+    for _ in range(15):
+        r = client.post(
+            "/api/v1/auth/login",
+            content=b"{not json",
+            headers={"content-type": "application/json"},
+        )
+        results.append((r.status_code, r.headers.get("retry-after")))
+    assert all(s == 422 for s, _ in results[:10]), f"requests 1-10 unexpected: {results}"
+    assert all(s == 429 and ra is not None for s, ra in results[10:]), f"requests 11-15 not limited: {results}"
+    _redis_flush_rl()
