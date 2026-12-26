@@ -11,7 +11,7 @@ from app import __version__
 from app.api.v1 import api_router
 from app.core.config import get_settings, validate_security_settings
 from app.core.errors import register_exception_handlers
-from app.core.rate_limit import close_redis_client
+from app.core.rate_limit import AuthRateLimitMiddleware, close_redis_client
 from app.db.session import dispose_engine, get_session_factory
 from app.services.chat import wait_for_all_streams
 from app.services.users import seed_initial_admin
@@ -53,6 +53,7 @@ def create_app() -> FastAPI:
     )
 
     register_exception_handlers(app)
+    app.add_middleware(AuthRateLimitMiddleware)
 
     if settings.cors_origin_list:
         app.add_middleware(

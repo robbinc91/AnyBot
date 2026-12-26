@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user_allow_pw_change
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
-from app.core.rate_limit import enforce_auth_rate_limit
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas.auth import (
@@ -90,7 +89,6 @@ async def setup(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> TokenResponse:
-    await enforce_auth_rate_limit(request, "setup", settings)
     user, access_token, raw_refresh, expires_in = await setup_first_admin(
         db,
         email=str(payload.email),
@@ -117,7 +115,6 @@ async def register(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> TokenResponse:
-    await enforce_auth_rate_limit(request, "register", settings)
     user, access_token, raw_refresh, expires_in = await register_user(
         db,
         email=str(payload.email),
@@ -144,7 +141,6 @@ async def login(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> TokenResponse:
-    await enforce_auth_rate_limit(request, "login", settings)
     user, access_token, raw_refresh, expires_in = await authenticate_user(
         db,
         login=payload.login,

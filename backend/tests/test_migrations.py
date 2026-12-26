@@ -1,5 +1,7 @@
 """Schema and Alembic migration verification (SQLite live + PostgreSQL DDL render)."""
 
+import json
+import re
 from pathlib import Path
 
 from alembic.config import Config
@@ -85,3 +87,45 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
     assert "CREATE UNIQUE INDEX uq_bots_user_default" in sql
     assert "WHERE is_default IS TRUE" in sql
     assert "ON CONFLICT (key) DO NOTHING" in sql
+
+    # BUG-001 regression: JSONB server_default must not corrupt :false into NULL bind params.
+    expected_tools_default = (
+        "enabled_tools JSONB DEFAULT "
+        '\'{"memory": false, "shell": false, "web_search": false, "mcp_server_ids": []}\''
+        "::jsonb NOT NULL"
+    )
+    assert expected_tools_default in sql
+    for line in sql.splitlines():
+        if "DEFAULT" in line:
+            assert '"NULL' not in line, f"Corrupt DEFAULT: {line}"
+            for default_literal in re.findall(r"DEFAULT '([^']*)'", line):
+                assert "NULL" not in default_literal, f"Corrupt DEFAULT literal: {line}"
+    json_defaults = re.findall(r"JSONB DEFAULT '([^']*)'", sql)
+    assert len(json_defaults) >= 3
+    for raw_json in json_defaults:
+        json.loads(raw_json)
+
+    # CheckConstraint naming convention regression: no double-prefixed ck_<table>_ck_<table>_ names.
+    assert not re.search(r"ck_[a-z_]+_ck_", sql)
+    for expected_ck in (
+        "ck_users_valid_role",
+        "ck_llm_providers_valid_type",
+        "ck_bots_valid_execution_policy",
+        "ck_messages_valid_role",
+        "ck_messages_valid_status",
+        "ck_files_valid_kind",
+        "ck_files_valid_source",
+    ):
+        assert expected_ck in sql
+
+    # Verify ORM metadata compiles clean PostgreSQL CREATE TABLE DDL for bots too.
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable
+
+    from app.db.models import Bot
+
+    bot_ddl = str(CreateTable(Bot.__table__).compile(dialect=postgresql.dialect()))
+    assert '"memory": false' in bot_ddl
+    assert '"NULL' not in bot_ddl
+    for default_literal in re.findall(r"DEFAULT '([^']*)'", bot_ddl):
+        assert "NULL" not in default_literal

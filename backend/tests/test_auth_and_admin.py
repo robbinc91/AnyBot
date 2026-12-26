@@ -555,3 +555,46 @@ def test_validate_security_settings_fails_fast(test_settings: Settings):
             raise AssertionError("Expected RuntimeError for invalid MASTER_ENCRYPTION_KEY")
         except RuntimeError:
             pass
+
+
+async def test_auth_rate_limit_counts_validation_and_malformed_json_errors(app_instance):
+    """BUG-002 regression: 422 Pydantic & invalid-JSON requests must count toward rate limit."""
+    trusted_transport = ASGITransport(app=app_instance, client=("127.0.0.1", 50020))
+    cases = [
+        ("/api/v1/auth/login", "203.0.113.101", {"bad": 1}),
+        (
+            "/api/v1/auth/register",
+            "203.0.113.102",
+            {"email": "bad@x.local", "username": "u", "password": "pw"},
+        ),
+        ("/api/v1/auth/setup", "203.0.113.103", {"bad": 1}),
+    ]
+    async with AsyncClient(transport=trusted_transport, base_url="http://test") as c:
+        for path, ip, body in cases:
+            for _ in range(10):
+                r = await c.post(path, headers={"X-Real-IP": ip}, json=body)
+                assert r.status_code == 422, f"{path}: expected 422, got {r.status_code}"
+            for _ in range(5):
+                blocked = await c.post(path, headers={"X-Real-IP": ip}, json=body)
+                assert blocked.status_code == 429, (
+                    f"{path}: expected 429, got {blocked.status_code}"
+                )
+                assert blocked.json()["code"] == "rate_limited"
+                assert int(blocked.headers["Retry-After"]) >= 1
+
+        # Raw malformed JSON (fails before Pydantic validation) is also counted.
+        bad_json_ip = "203.0.113.104"
+        for _ in range(10):
+            r = await c.post(
+                "/api/v1/auth/login",
+                headers={"X-Real-IP": bad_json_ip, "Content-Type": "application/json"},
+                content=b"{not-valid-json",
+            )
+            assert r.status_code == 422
+        blocked_json = await c.post(
+            "/api/v1/auth/login",
+            headers={"X-Real-IP": bad_json_ip, "Content-Type": "application/json"},
+            content=b"{not-valid-json",
+        )
+        assert blocked_json.status_code == 429
+        assert int(blocked_json.headers["Retry-After"]) >= 1
