@@ -15,6 +15,7 @@ from app.core.rate_limit import get_redis_client
 from app.db.base import utcnow
 from app.db.models import ToolApproval, User
 from app.db.session import get_session_factory
+from app.services.tools import strip_null_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -101,9 +102,9 @@ async def create_approval(
         user_id=user_id,
         conversation_id=conversation_id,
         message_id=message_id,
-        tool_call_id=tool_call_id,
-        tool_name=tool_name,
-        arguments=arguments,
+        tool_call_id=strip_null_bytes(tool_call_id),
+        tool_name=strip_null_bytes(tool_name),
+        arguments=strip_null_bytes(arguments),
         status="pending",
         expires_at=now + timedelta(seconds=timeout_seconds),
         resolved_at=None,

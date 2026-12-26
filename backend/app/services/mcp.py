@@ -365,6 +365,7 @@ async def refresh_server(
             env=env,
             timeout_seconds=settings.mcp_timeout_seconds,
             allow_private=allow_private,
+            settings=settings,
         )
         server.cached_tools = tools
         server.tools_cached_at = now
@@ -553,6 +554,7 @@ async def build_mcp_tool_specs_for_bot(
                         allow_private=allow_private,
                         tool_name=_tname,
                         arguments=args,
+                        settings=ctx.settings,
                     )
                 except SSRFBlockedError as exc:
                     err_msg = str(exc)

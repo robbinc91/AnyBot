@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     Float,
     ForeignKey,
     Index,
@@ -435,7 +436,14 @@ class Memory(Base, TimestampMixin):
         server_default=text("'[]'"),
     )
     embedding: Mapped[list[float] | None] = mapped_column(VectorType(), nullable=True)
-    content_tsv: Mapped[str | None] = mapped_column(TSVectorType(), nullable=True)
+    # Generated ALWAYS AS (...) STORED on PG 16 (migration 0002); never write on INSERT/UPDATE.
+    content_tsv: Mapped[str | None] = mapped_column(
+        TSVectorType(),
+        nullable=True,
+        server_default=FetchedValue(),
+        server_onupdate=FetchedValue(),
+        deferred=True,
+    )
     source: Mapped[str] = mapped_column(
         Text, nullable=False, default="manual", server_default=text("'manual'")
     )
