@@ -156,3 +156,44 @@ All other layers passed after applying a temporary read-only bind-mount migratio
 - `qa/api/test_m1_live.py` — Automated live API integration, isolation, contract & security pytest suite
 - `qa/e2e/m1_e2e.mjs` & `qa/e2e/package.json` — Playwright E2E + PWA verification suite
 - `docs/qa-report-m1.md` — This report
+
+---
+
+## Re-Verification Addendum (on `main` @ `a43e2f2`)
+
+- **Date:** 2026-12-26 (UTC-4, America/Havana)
+- **Tested commit:** `main` at `a43e2f2` (includes `T1-BE-FIX-2` `85b1638`, `T1-FE-FIX-1` `d150148`, and `qa/m1-test-suite` `e74dc2c`)
+- **QA branch:** `qa/m1-reverify` (local only; not pushed)
+- **Environment:** fresh Docker Compose project `anybot` (old `anybot_pgdata`/`uploads`/`workspaces` volumes removed first), temporary gitignored `.env` generated from `.env.example` with fresh random secrets, `HTTP_PORT=18080`, `AUTH_RATE_LIMIT_ATTEMPTS=10`, `AUTH_RATE_LIMIT_WINDOW_SECONDS=60`. `mock-llm` (`qa/mock_llm/server.py`) run as a container on the `anybot_anybot` network. No bind mounts or migration workarounds.
+
+### Updated Verdict: **PASS**
+
+The S1 blocker `BUG-001` is fixed: `docker compose up -d --build` on fresh volumes ran `alembic upgrade head` to `0001_m1_initial_schema (head)` with no errors, and all 4 containers reached `healthy` with 0 restarts. `BUG-002` through `BUG-006` are fixed and covered by new automated regression assertions. No new defects found.
+
+### Bug Fix Verification
+
+| Bug | Severity | Status | Evidence |
+| :--- | :--- | :--- | :--- |
+| **BUG-001** `alembic upgrade head` crash on fresh PG 16 | S1 | **VERIFIED FIXED** | Clean `compose up -d --build` from empty volumes: backend log `Running upgrade  -> 0001_m1_initial_schema`; `alembic current` = `0001_m1_initial_schema (head)`; `bots.enabled_tools` default is valid JSON `'{"shell": false, "memory": false, "web_search": false, "mcp_server_ids": []}'::jsonb`; all 9 tables created; postgres/redis/backend/nginx all `healthy`, `RestartCount=0`; backend mounts are named volumes only |
+| **BUG-002** Rate limit bypassed by `422` bodies | S3 | **VERIFIED FIXED** | After Redis `FLUSHDB`, 15 malformed requests each: `/auth/login` `{"bad":1}`, `/auth/register` invalid email, `/auth/setup` `{"bad":1}` → requests 1–10 `422`, requests 11–15 `429` with `Retry-After: 60`. Malformed JSON `{not json` on login: same pattern. Valid-shape wrong password: 1–10 `401`, 11–12 `429`. Automated as `test_12` (3 params) + `test_13` |
+| **BUG-003** `"sparkles"` avatar rendered as literal text | S3 | **VERIFIED FIXED** | `REG-BUG-003`: zero text nodes/options matching `/sparkles/i` on `/bots` + sidebar, AnyBot chat message (QA-seeded assistant reply), and mobile drawer; AnyBot avatar `data-avatar-kind="icon"` with Lucide `<svg class="lucide lucide-sparkles …">`, empty text content, no overflow (40×40 on `/bots`, 32×32 in chat). Screenshots `11-reg-bug003-anybot-avatar.png` |
+| **BUG-004** Mobile composer placeholder clipped | S4 | **VERIFIED FIXED** | `REG-BUG-004` at `375x812`: placeholder `"Message AnyBot…"`, `scrollHeight 40 == clientHeight 40`, text width `115px` ≤ available `237px`. Screenshot `14-reg-bug004-mobile-placeholder.png` |
+| **BUG-005** Sidebar bot selector didn't switch active chat target | S3 | **VERIFIED FIXED** | `REG-BUG-005`: `+ New chat` with unconfigured AnyBot created draft bound to AnyBot; switching the sidebar `<select>` to E2E Helper Bot navigated to a new conversation bound to E2E Helper Bot (empty AnyBot draft cleaned up); sent message + streamed reply `"Hello from mock LLM! (echo: …)"` stored on E2E Helper Bot; no `"No LLM provider is configured."`. Screenshot `12-reg-bug005-bot-switch.png` |
+| **BUG-006** Header stayed `"New conversation"` until reload | S4 | **VERIFIED FIXED** | `REG-BUG-006`: header `"New conversation"` → `"BUG-006 auto title check"` after the first message, matching DB title and sidebar, with a `window` marker proving no reload. Screenshot `13-reg-bug006-header-autotitle.png` |
+| **OBS-3** Double-prefixed constraint name | Obs. | **VERIFIED FIXED** | `pg_constraint`: `ck_bots_valid_execution_policy` (all 7 check constraints use a single `ck_<table>_` prefix) |
+
+### Updated Test Counts
+
+| Layer | Suite | Passed | Failed | Skipped | Notes |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **Baseline (Backend)** | `backend/tests/` pytest + `ruff check .` | 36 | 0 | 0 | ruff: All checks passed |
+| **Baseline (Frontend)** | `npm test` (vitest) | 48 | 0 | 0 | 8 files |
+| **Layer 1 (Clean Docker Compose)** | Fresh-volume `compose up -d --build`, migrations, health, smoke | All | 0 | 0 | 4/4 healthy; `/` 200; `/api/v1/health` `db: ok, redis: ok`; `/data/` 404; `client_max_body_size 28m`; non-root `10001`/`101`; security headers on `/`; 0 secrets in container logs |
+| **Layer 2 (Live API)** | `qa/api/test_m1_live.py` | 15 | 0 | 0 | Original 11 + 4 new BUG-002 regression tests (`test_12` ×3, `test_13`); standalone BUG-002 probe script also PASS |
+| **Layer 3 (Playwright E2E + PWA)** | `qa/e2e/m1_e2e.mjs` | 18 | 0 | 0 | Original 14 + 4 new regression checks (`REG-BUG-003/004/005/006`); zero console/page/5xx errors |
+
+### Notes
+
+- `qa/api/test_m1_live.py` has 7 pre-existing ruff findings (identical on `main`; the backend ruff config only ignores `tests/**`). Not a product defect; left unchanged.
+- Non-blocking observations OBS-1 (bundle size), OBS-2 (Nginx header inheritance on `/api/`), OBS-4 (stale local `.env` had `AUTH_RATE_LIMIT_WINDOW_SECONDS=300`) remain as previously recorded; OBS-4's original `.env` was preserved and restored after testing.
+- Teardown: `docker compose down -v`, `mock-llm` container removed, temporary `.env` replaced by the original.

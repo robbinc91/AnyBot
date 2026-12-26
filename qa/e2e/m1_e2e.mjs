@@ -404,6 +404,207 @@ await test('E2E-RESP-02: Mobile (375x812) has no horizontal overflow & drawer wo
   }
 })
 
+// ---- Re-verification regression checks (BUG-003 .. BUG-006) ----
+const BOT_SELECT = 'select[aria-label="Select bot for new conversation"]'
+const headerTitle = async () => (await page.locator('header h1, h1').first().textContent())?.trim() || ''
+const convIdFromUrl = () => {
+  const m = new URL(page.url()).pathname.match(/\/c\/([0-9a-f-]+)/i)
+  return m ? m[1] : ''
+}
+async function sparklesTextHits() {
+  return page.evaluate(() => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    const hits = []
+    let n
+    while ((n = walker.nextNode())) if (/sparkles/i.test(n.nodeValue || '')) hits.push((n.nodeValue || '').trim())
+    for (const o of document.querySelectorAll('option')) if (/sparkles/i.test(o.textContent || '')) hits.push('option:' + o.textContent)
+    return hits
+  })
+}
+async function avatarInfo() {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="bot-avatar"]')].map((a) => {
+      const svg = a.querySelector('svg')
+      const box = a.getBoundingClientRect()
+      return {
+        kind: a.getAttribute('data-avatar-kind'),
+        svgCount: a.querySelectorAll('svg').length,
+        svgClass: svg ? svg.getAttribute('class') || '' : '',
+        text: (a.textContent || '').trim(),
+        w: Math.round(box.width),
+        h: Math.round(box.height),
+        overflow: a.scrollWidth > a.clientWidth + 1 || a.scrollHeight > a.clientHeight + 1,
+      }
+    })
+  )
+}
+
+// R1. BUG-003: default AnyBot "sparkles" avatar renders a Lucide SVG, never literal text
+await test('REG-BUG-003: AnyBot "sparkles" avatar renders SVG icon, no literal "sparkles" text', async () => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const anybotId = psql("SELECT id FROM bots WHERE name = 'AnyBot' LIMIT 1;")
+  const userId = psql("SELECT id FROM users WHERE email = 'e2e-admin@example.com' LIMIT 1;")
+  assert.equal(psql(`SELECT avatar_icon FROM bots WHERE id = '${anybotId}';`), 'sparkles', 'Precondition: default bot avatar_icon should be sparkles')
+  // Seed an AnyBot conversation with an assistant reply so the chat message avatar is exercised
+  const seededConv = psql(
+    `INSERT INTO conversations (user_id, bot_id, title, last_message_at) VALUES ('${userId}', '${anybotId}', 'AnyBot avatar check', now()) RETURNING id;`
+  ).split('\n')[0].trim()
+  psql(
+    `INSERT INTO messages (conversation_id, user_id, role, content, seq) VALUES ('${seededConv}', '${userId}', 'assistant', 'Seeded AnyBot reply for avatar check', 1);`
+  )
+
+  const seen = {}
+  for (const [label, url] of [['sidebar+/bots', `${BASE}/bots`], ['chat messages', `${BASE}/c/${seededConv}`]]) {
+    await page.goto(url, { waitUntil: 'networkidle' })
+    if (label === 'chat messages') await page.getByText('Seeded AnyBot reply for avatar check').waitFor({ timeout: 10000 })
+    const hits = await sparklesTextHits()
+    assert.equal(hits.length, 0, `Literal "sparkles" text on ${label}: ${hits.join(' | ')}`)
+    const avatars = await avatarInfo()
+    assert.ok(avatars.length > 0, `No bot avatars found on ${label}`)
+    const iconAvatars = avatars.filter((a) => a.kind === 'icon')
+    assert.ok(iconAvatars.length > 0, `AnyBot avatar not rendered as icon on ${label}: ${JSON.stringify(avatars)}`)
+    for (const a of iconAvatars) {
+      assert.ok(a.svgCount >= 1, `Icon avatar without SVG on ${label}`)
+      assert.equal(a.text, '', `Icon avatar contains text "${a.text}" on ${label}`)
+      assert.ok(!a.overflow, `Avatar overflows its badge on ${label}`)
+    }
+    for (const a of avatars) assert.ok(!/sparkles/i.test(a.text), `Avatar text contains sparkles on ${label}`)
+    seen[label] = iconAvatars[0]
+  }
+  // Mobile drawer (sidebar) too
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.waitForTimeout(300)
+  const menuBtn = page.getByRole('button', { name: /menu|sidebar|navigation/i }).first()
+  if (await menuBtn.count()) {
+    await menuBtn.click()
+    await page.waitForTimeout(300)
+  }
+  const mobileHits = await sparklesTextHits()
+  assert.equal(mobileHits.length, 0, `Literal "sparkles" text in mobile drawer: ${mobileHits.join(' | ')}`)
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/11-reg-bug003-anybot-avatar.png`, fullPage: true })
+  if (await menuBtn.count()) await page.keyboard.press('Escape').catch(() => {})
+  console.log('  [BUG-003] icon avatars:', JSON.stringify(seen))
+  await page.setViewportSize({ width: 1440, height: 900 })
+})
+
+// R2. BUG-005: switching the sidebar bot on an empty new chat re-targets the conversation
+await test('REG-BUG-005: New chat on unconfigured AnyBot, switch sidebar bot, message goes to new bot', async () => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(BASE, { waitUntil: 'networkidle' })
+  const anybotId = psql("SELECT id FROM bots WHERE name = 'AnyBot' LIMIT 1;")
+  const helperId = psql("SELECT id FROM bots WHERE name = 'E2E Helper Bot' LIMIT 1;")
+  assert.equal(psql(`SELECT provider_id IS NULL FROM bots WHERE id = '${anybotId}';`), 't', 'Precondition: AnyBot should have no provider')
+  const sel = page.locator(BOT_SELECT)
+  await sel.selectOption(anybotId)
+  await page.waitForTimeout(300)
+  await page.getByRole('button', { name: /new chat/i }).first().click()
+  await page.waitForURL(/\/c\//, { timeout: 10000 })
+  await page.waitForTimeout(600)
+  const draftId = convIdFromUrl()
+  assert.equal(psql(`SELECT bot_id FROM conversations WHERE id = '${draftId}';`), anybotId, 'New chat draft not bound to AnyBot')
+
+  await sel.selectOption(helperId)
+  await page.waitForFunction(
+    ({ sel, helperId }) => document.querySelector(sel)?.value === helperId,
+    { sel: BOT_SELECT, helperId },
+    { timeout: 5000 }
+  )
+  await page.waitForTimeout(1200)
+  const activeId = convIdFromUrl()
+  const activeBot = psql(`SELECT bot_id FROM conversations WHERE id = '${activeId}';`)
+  assert.equal(activeBot, helperId, `After switching sidebar bot, open conversation ${activeId} belongs to bot ${activeBot} (expected E2E Helper Bot ${helperId})`)
+  assert.equal(await sel.inputValue(), helperId, 'Sidebar selector does not show E2E Helper Bot')
+
+  const marker = 'BUG-005 hello after switching bots'
+  const ta = page.locator('textarea').first()
+  await ta.fill(marker)
+  await ta.press('Enter')
+  await page.getByText(`Hello from mock LLM! (echo: ${marker})`).waitFor({ timeout: 15000 })
+  const body = await page.textContent('body')
+  assert.ok(!/No LLM provider is configured/i.test(body), 'Message was sent to unconfigured AnyBot')
+  const rows = psql(
+    `SELECT m.role || ':' || c.bot_id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.content LIKE '%${marker}%' ORDER BY m.seq;`
+  )
+  assert.ok(rows.includes(`user:${helperId}`) && rows.includes(`assistant:${helperId}`), `Message/reply not stored on E2E Helper Bot: ${rows}`)
+  assert.ok(!rows.includes(anybotId), `Message stored on AnyBot: ${rows}`)
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/12-reg-bug005-bot-switch.png`, fullPage: true })
+  console.log('  [BUG-005] draft', draftId, '-> active', activeId, 'rows', rows.replace(/\n/g, ', '))
+})
+
+// R3. BUG-006: header updates to auto-title after first message without reload
+await test('REG-BUG-006: Chat header updates from "New conversation" to auto-title without reload', async () => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const helperId = psql("SELECT id FROM bots WHERE name = 'E2E Helper Bot' LIMIT 1;")
+  const sel = page.locator(BOT_SELECT)
+  await sel.selectOption(helperId)
+  await page.waitForTimeout(800)
+  await page.getByRole('button', { name: /new chat/i }).first().click()
+  await page.waitForTimeout(1000)
+  const before = await headerTitle()
+  assert.equal(before, 'New conversation', `Header before first message was "${before}"`)
+  await page.evaluate(() => { window.__qaNoReload = 'kept' })
+  const msg = 'BUG-006 auto title check'
+  const ta = page.locator('textarea').first()
+  await ta.fill(msg)
+  await ta.press('Enter')
+  await page.waitForFunction(
+    () => {
+      const h = document.querySelector('h1')
+      return h && h.textContent.trim() !== 'New conversation' && h.textContent.trim().length > 0
+    },
+    null,
+    { timeout: 15000 }
+  )
+  await page.getByText(`Hello from mock LLM! (echo: ${msg})`).waitFor({ timeout: 15000 })
+  const after = await headerTitle()
+  const marker = await page.evaluate(() => window.__qaNoReload)
+  assert.equal(marker, 'kept', 'Page reloaded during the check')
+  const id = convIdFromUrl()
+  const dbTitle = psql(`SELECT title FROM conversations WHERE id = '${id}';`)
+  assert.notEqual(after, 'New conversation')
+  assert.equal(after, dbTitle, `Header "${after}" does not match stored auto-title "${dbTitle}"`)
+  const sidebar = await page.locator('aside').first().textContent().catch(() => '')
+  assert.ok((sidebar || '').includes(dbTitle), 'Sidebar does not show the auto-title')
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/13-reg-bug006-header-autotitle.png`, fullPage: true })
+  console.log(`  [BUG-006] header "${before}" -> "${after}" (db "${dbTitle}"), no reload`)
+})
+
+// R4. BUG-004: mobile composer placeholder not vertically clipped at 375x812
+await test('REG-BUG-004: Mobile (375x812) empty composer placeholder fits without clipping', async () => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  const anybotConv = psql("SELECT c.id FROM conversations c JOIN bots b ON b.id = c.bot_id WHERE b.name = 'AnyBot' AND c.title = 'AnyBot avatar check' LIMIT 1;")
+  await page.goto(`${BASE}/c/${anybotConv}`, { waitUntil: 'networkidle' })
+  await page.waitForTimeout(400)
+  const ta = page.locator('textarea[aria-label="Message input"], textarea').first()
+  await ta.fill('')
+  const m = await ta.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const ctx = document.createElement('canvas').getContext('2d')
+    ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+    const textWidth = ctx.measureText(el.placeholder).width
+    const avail = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+    return {
+      placeholder: el.placeholder,
+      value: el.value,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      textWidth: Math.round(textWidth),
+      avail: Math.round(avail),
+      lineHeight: cs.lineHeight,
+    }
+  })
+  assert.equal(m.value, '', 'Composer not empty')
+  assert.ok(m.placeholder.length > 0, 'Placeholder missing')
+  assert.ok(!/Shift\+Enter/i.test(m.placeholder), `Placeholder still carries the long Shift+Enter hint: "${m.placeholder}"`)
+  assert.ok(m.scrollHeight <= m.clientHeight + 1, `Placeholder vertically clipped: scrollHeight ${m.scrollHeight} > clientHeight ${m.clientHeight}`)
+  assert.ok(m.textWidth <= m.avail, `Placeholder wider than textarea: ${m.textWidth}px > ${m.avail}px`)
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/14-reg-bug004-mobile-placeholder.png`, fullPage: true })
+  console.log('  [BUG-004]', JSON.stringify(m))
+  await page.setViewportSize({ width: 1440, height: 900 })
+})
+
 // 14. Zero console/page/5xx errors
 await test('E2E-CLEAN-01: Zero console errors, page errors, or API 5xx responses', async () => {
   assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join(' | ')}`)
