@@ -1,16 +1,42 @@
 # Project Status — AnyBot
 
-**Current Phase:** Requirements complete — ready for Architecture & Task Breakdown  
+**Current Phase:** Architecture complete — Milestone 1 implementation kicking off
 **Last Updated:** 2026-12-25
 
 ## Completed
-- [x] Product Requirements Document written (`docs/requirements.md`) by Product Manager
+- [x] Product Requirements Document written (`docs/requirements.md`) — Product Manager
+- [x] System architecture (`docs/architecture.md`) — Tech Lead
+- [x] Architecture Decision Records, ADR-001 – ADR-008 (`docs/decisions.md`) — Tech Lead
+- [x] Milestone 1 task breakdown and assignments — Tech Lead
 
-## Next Up
-- [ ] Architecture design (`docs/architecture.md`) and technical decisions (`docs/decisions.md`) — Tech Lead
-- [ ] Task breakdown and assignments across Backend, Frontend, DevOps, and QA — Tech Lead
+## Milestone 1 — Core Platform & PWA MVP: Tasks
+
+| Task ID | Branch | Owner | Scope / ACs | Dependencies | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| T1-DEVOPS-1 | `devops/project-scaffold` | DevOps Engineer | Repo skeleton (`backend/`, `frontend/`, `deploy/nginx/`, `clients/` placeholder), `docker-compose.yml` (nginx, backend, postgres `pgvector/pgvector:pg16`, redis), `.env.example`, `deploy/nginx/nginx.conf` (SSE buffering off), backend + frontend/nginx Dockerfiles, `Makefile`, CI workflow (`.github/workflows/ci.yml`), README quick start. NFRs: Docker deployment, reverse proxy/SSE, health endpoint, volumes. | Architecture | Assigned |
+| T1-BE-1 | `backend/auth-and-providers` | Backend Engineer | FastAPI core, SQLAlchemy + Alembic M1 schema, `/api/v1/health`, auth (setup, login, JWT access + rotated refresh, Argon2id, Redis rate limiting), admin user management + settings, tenant isolation, encrypted LLM providers (`openai`, `anthropic`, `xai`, `ollama`, `openai-compatible`) with masked keys + Test Connection, unit/integration tests. AC-1.1–1.5, AC-2.1–2.3. | T1-DEVOPS-1 (scaffold) | Assigned |
+| T1-BE-2 | `backend/bots-chat-files` | Backend Engineer | Bots CRUD + default bot + duplicate + delete/archive choice; conversations CRUD + search + per-conversation model override; SSE streaming chat + Redis cancellation (stop) + re-attach stream; file upload/validation/extraction/vision/download with per-user storage; tests. AC-2.4, AC-3.1–3.3, AC-4.1–4.5, AC-5.1–5.4. | T1-BE-1 | Pending |
+| T1-FE-1 | `frontend/pwa-core-chat` | Frontend Engineer | Vite React TS PWA (`manifest.webmanifest`, service worker, icons); setup/login/token refresh; responsive mobile drawer + desktop multi-pane layout; light/dark theme; reconnect banner + catch-up; Admin, Providers, Bots, Chat and File Upload UI; SSE streaming + Stop button; Markdown + syntax highlighting + copy; collapsible tool-call cards; component tests. AC-1.1–6.4. | T1-DEVOPS-1; API contract in `docs/architecture.md` §6 (mock until T1-BE-1/T1-BE-2 land) | Assigned |
+| T1-QA-1 | `qa/m1-test-plan-and-suite` | QA Engineer | M1 test plan (`docs/test-plan-m1.md`) mapped to AC-1.1–6.4 + NFRs; automated API + cross-user isolation tests; E2E and PWA installability verification (Chrome/Edge, Android + desktop viewports); final M1 pass/fail verdict. | Test plan: none. Execution: T1-DEVOPS-1, T1-BE-1, T1-BE-2, T1-FE-1 | Assigned (test plan) |
+
+Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented contract) in parallel; T1-BE-2 after T1-BE-1; QA writes the test plan in parallel and executes once features are merged.
+
+## Milestone 2 — Agentic Capabilities: Planned Tasks
+
+| Task ID | Owner | Scope / ACs |
+| :--- | :--- | :--- |
+| M2-BE-1 Memory | Backend Engineer | `memories` table (pgvector + full-text), `memory_save`/`memory_search`/`memory_delete`, auto-injection with budget, memory API. AC-7.1–7.4 |
+| M2-DEVOPS-1 / M2-BE-2 Sandbox & Tools | DevOps Engineer + Backend Engineer | Sandbox image, restricted socket proxy, per-user non-root sandbox runner, `shell_exec`/`file_read`/`file_write`/`file_list`, approval policies + approve/deny flow, output capture/truncation. AC-8.1–8.5 |
+| M2-BE-3 Web Search/Fetch | Backend Engineer | `web_search` (optional SearXNG profile, Brave/Tavily/Serper), `web_fetch` with SSRF protection, citations. AC-9.1–9.3 |
+| M2-BE-4 Routines | Backend Engineer | Routines CRUD, scheduler with advisory locks, run history, restart persistence. AC-10.1–10.4 |
+| M2-BE-5 MCP | Backend Engineer | MCP server registration (HTTP/SSE, Admin-gated stdio), encrypted secrets, tool discovery/cache, invocation, failure isolation. AC-11.1–11.4 |
+| M2-FE-1 Agentic UI | Frontend Engineer | Memory management view, approval cards, routines UI, MCP settings, tool-call cards wired to live tool events. AC-7.4, AC-8.4, AC-10.1, AC-11.2 |
+| M2-QA-1 M2 Verification | QA Engineer | M2 test plan and verification against AC-7.1–11.4, incl. sandbox isolation and SSRF tests. |
+
+## Milestone 3 — Native Clients (P1): Planned
+- Flutter Android app (APK), then Windows desktop (MSIX/EXE), same `/api/v1` contract. AC-12.1–12.3
 
 ## Milestones
-- **Milestone 1 (P0):** Core Platform & PWA MVP (Auth, Multi-user, Cloud+Local LLMs, Custom Bots, Streaming Chat, File Uploads, Docker, PWA)
+- **Milestone 1 (P0):** Core Platform & PWA MVP (Auth, Multi-user, Cloud+Local LLMs, Custom Bots, Streaming Chat, File Uploads, Docker, PWA) — in progress
 - **Milestone 2 (P0):** Agentic Capabilities (Persistent Memory, Sandboxed Shell/Tools, Web Search/Fetch, Scheduled Routines, MCP Integrations)
 - **Milestone 3 (P1):** Native Clients (Android first, then Windows Desktop)
