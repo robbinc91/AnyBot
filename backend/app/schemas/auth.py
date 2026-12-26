@@ -154,10 +154,3 @@ class AdminHealthOut(BaseModel):
     providers_count: int
     bots_count: int
     conversations_count: int
-
-
-class UserListOut(BaseModel):
-    items: list[UserOut]
-    total: int
-    limit: int
-    offset: int

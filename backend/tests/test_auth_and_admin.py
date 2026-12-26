@@ -447,8 +447,10 @@ async def test_admin_crud_disable_reset_and_must_change_password(client, db_sess
     # Admin list & health endpoints.
     users_list = await client.get("/api/v1/admin/users", headers=admin_hdr)
     assert users_list.status_code == 200
-    assert users_list.json()["total"] == 2
-    for u in users_list.json()["items"]:
+    users_payload = users_list.json()
+    assert isinstance(users_payload, list)
+    assert len(users_payload) == 2
+    for u in users_payload:
         assert "password_hash" not in u
 
     admin_health = await client.get("/api/v1/admin/health", headers=admin_hdr)

@@ -20,7 +20,6 @@ class FileOut(BaseModel):
     bot_id: uuid.UUID | None
     original_name: str
     sanitized_name: str
-    storage_path: str
     mime_type: str
     size_bytes: int
     kind: FileKind
