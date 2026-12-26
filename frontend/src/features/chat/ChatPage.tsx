@@ -7,9 +7,10 @@ import {
   approvalsApi,
   botsApi,
   conversationsApi,
+  delegationsApi,
   providersApi,
 } from '../../api/endpoints'
-import type { FileRecord, Message, SseEvent, ToolCallItem } from '../../types/api'
+import type { DelegationRecord, FileRecord, Message, SseEvent, ToolCallItem } from '../../types/api'
 import { useAuthStore } from '../../stores/authStore'
 import { useUiStore } from '../../stores/uiStore'
 import { isModelVisionCapable } from '../../lib/models'
@@ -146,6 +147,7 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
   const setStreamError = useUiStore((s) => s.setStreamError)
 
   const [localMessages, setLocalMessages] = useState<Message[]>([])
+  const [liveDelegations, setLiveDelegations] = useState<Record<string, DelegationRecord>>({})
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   const [isStopping, setIsStopping] = useState(false)
@@ -206,6 +208,35 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
     enabled: needsApprovalLookup,
     retry: false,
   })
+
+  const hasDelegations = useMemo(
+    () =>
+      rawMessages.some((m) =>
+        m.tool_calls?.some(
+          (tc) => tc.name === 'delegate_to_bot' || tc.name === 'message_bot',
+        ),
+      ),
+    [rawMessages],
+  )
+
+  const { data: serverDelegations = [] } = useQuery({
+    queryKey: ['delegations', conversationId],
+    queryFn: () => delegationsApi.listByConversation(conversationId),
+    enabled: hasDelegations,
+    retry: false,
+  })
+
+  const delegationsById = useMemo(() => {
+    const map = new Map<string, DelegationRecord>()
+    for (const d of serverDelegations) map.set(d.id, d)
+    for (const d of Object.values(liveDelegations)) {
+      const prev = map.get(d.id)
+      map.set(d.id, prev ? { ...prev, ...d } : d)
+    }
+    return map
+  }, [liveDelegations, serverDelegations])
+
+  const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots])
 
   const messages = useMemo(() => {
     if (pendingApprovals.length === 0) return rawMessages
@@ -420,6 +451,46 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
                 : m,
             ),
           )
+          if (d.name === 'delegate_to_bot' || d.name === 'message_bot') {
+            void queryClient.invalidateQueries({ queryKey: ['delegations', conversationId] })
+          }
+          break
+        }
+        case 'delegation_update': {
+          const d = evt.data
+          setLiveDelegations((prev) => {
+            const existing = prev[d.delegation_id]
+            return {
+              ...prev,
+              [d.delegation_id]: {
+                id: d.delegation_id,
+                parent_conversation_id: conversationId,
+                parent_message_id: d.message_id ?? existing?.parent_message_id ?? null,
+                caller_bot_id: d.caller_bot_id ?? existing?.caller_bot_id ?? null,
+                caller_bot_name: existing?.caller_bot_name ?? null,
+                target_bot_id: d.target_bot_id ?? existing?.target_bot_id ?? null,
+                target_bot_name: d.target_bot_name ?? existing?.target_bot_name ?? null,
+                target_conversation_id:
+                  d.target_conversation_id ?? existing?.target_conversation_id ?? null,
+                depth: existing?.depth ?? 1,
+                mode: d.mode ?? existing?.mode ?? 'sync',
+                task: existing?.task ?? '',
+                context: existing?.context ?? null,
+                status: d.status,
+                response_text: d.response_text ?? existing?.response_text ?? null,
+                error: d.error ?? existing?.error ?? null,
+                duration_ms: d.duration_ms ?? existing?.duration_ms ?? null,
+                created_at: existing?.created_at ?? new Date().toISOString(),
+                completed_at:
+                  d.status === 'completed' ||
+                  d.status === 'failed' ||
+                  d.status === 'timed_out' ||
+                  d.status === 'cancelled'
+                    ? new Date().toISOString()
+                    : null,
+              },
+            }
+          })
           break
         }
         case 'notice': {
@@ -743,6 +814,8 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
                   message={msg}
                   botName={bot?.name ?? 'Assistant'}
                   botAvatar={bot?.avatar_icon}
+                  botMap={botMap}
+                  delegationsById={delegationsById}
                   onApprovalDecision={handleApprovalDecision}
                 />
               ))}

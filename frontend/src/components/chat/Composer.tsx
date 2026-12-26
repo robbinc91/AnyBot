@@ -1,5 +1,5 @@
 import type { ChangeEvent, DragEvent, KeyboardEvent } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Paperclip, Send, Square } from 'lucide-react'
 import type { FileRecord } from '../../types/api'
 import { uploadFileWithProgress } from '../../api/upload'
@@ -9,14 +9,33 @@ import {
   isImageFile,
   validateUploadFile,
 } from '../../lib/format'
+import {
+  applyMentionInsertion,
+  findActiveMention,
+  formatBotMention,
+  getBotAccent,
+  type MentionMatch,
+} from '../../lib/rooms'
+import { BotAvatar } from '../common/BotAvatar'
 import { PendingUploadChip, type PendingUploadItem } from './FileAttachment'
 import { useUiStore } from '../../stores/uiStore'
+
+export interface MentionBotOption {
+  id: string
+  name: string
+  avatar_icon?: string | null
+  description?: string | null
+}
 
 export interface ComposerProps {
   conversationId?: string
   botId?: string
   /** Bot display name used in the composer placeholder. */
   botName?: string
+  /** Optional explicit placeholder override (e.g., for group rooms). */
+  placeholder?: string
+  /** Optional list of bots for @mention autocomplete (used in group rooms). */
+  mentionBots?: MentionBotOption[]
   disabled?: boolean
   disabledReason?: string
   isStreaming: boolean
@@ -32,6 +51,8 @@ export function Composer({
   conversationId,
   botId,
   botName,
+  placeholder,
+  mentionBots,
   disabled = false,
   disabledReason,
   isStreaming,
@@ -46,6 +67,8 @@ export function Composer({
   const [text, setText] = useState('')
   const [uploads, setUploads] = useState<PendingUploadItem[]>([])
   const [isDragging, setIsDragging] = useState(false)
+  const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const previewUrlsRef = useRef<string[]>([])
@@ -64,6 +87,15 @@ export function Composer({
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`
   }, [text])
+
+  const filteredMentions = useMemo(() => {
+    if (!mentionMatch || !mentionBots || mentionBots.length === 0) return []
+    const q = mentionMatch.query.trim().toLowerCase()
+    if (!q) return mentionBots
+    return mentionBots.filter((b) => b.name.toLowerCase().includes(q))
+  }, [mentionBots, mentionMatch])
+
+  const mentionOpen = Boolean(mentionMatch) && filteredMentions.length > 0 && !disabled
 
   const hasImageAttached = uploads.some(
     (u) => u.status !== 'error' && isImageFile(u.file),
@@ -128,6 +160,31 @@ export function Composer({
     [botId, conversationId, maxUploadBytes, pushToast],
   )
 
+  const updateMentionState = (value: string, cursorPos: number | null) => {
+    if (!mentionBots || mentionBots.length === 0 || cursorPos === null) {
+      setMentionMatch(null)
+      return
+    }
+    const found = findActiveMention(value, cursorPos)
+    setMentionMatch(found)
+    setMentionIndex(0)
+  }
+
+  const selectMention = (bot: MentionBotOption) => {
+    if (!mentionMatch) return
+    const { nextText, nextCursor } = applyMentionInsertion(text, mentionMatch, bot.name)
+    setText(nextText)
+    setMentionMatch(null)
+    setMentionIndex(0)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(nextCursor, nextCursor)
+      }
+    })
+  }
+
   const removeUpload = (localId: string) => {
     setUploads((prev) => {
       const target = prev.find((u) => u.localId === localId)
@@ -140,6 +197,8 @@ export function Composer({
     if (!canSend) return
     onSend(text.trim(), readyFiles)
     setText('')
+    setMentionMatch(null)
+    setMentionIndex(0)
     setUploads((prev) => {
       for (const u of prev) {
         if (u.previewUrl) URL.revokeObjectURL(u.previewUrl)
@@ -149,6 +208,31 @@ export function Composer({
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionOpen) {
+      const count = filteredMentions.length
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setMentionIndex((idx) => (idx + 1) % count)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setMentionIndex((idx) => (idx - 1 + count) % count)
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        const target = filteredMentions[Math.min(mentionIndex, count - 1)]
+        if (target) selectMention(target)
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setMentionMatch(null)
+        return
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       submit()
@@ -185,7 +269,7 @@ export function Composer({
         isDragging ? 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/30' : ''
       }`}
     >
-      <div className="mx-auto max-w-3xl">
+      <div className="relative mx-auto max-w-3xl">
         {disabled && disabledReason && (
           <div className="mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             {disabledReason}
@@ -215,6 +299,58 @@ export function Composer({
           </div>
         )}
 
+        {mentionOpen && (
+          <div
+            role="listbox"
+            aria-label="Mention a bot"
+            data-testid="mention-autocomplete"
+            className="absolute right-0 bottom-full left-0 z-20 mb-2 max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          >
+            {filteredMentions.map((bot, idx) => {
+              const active = idx === Math.min(mentionIndex, filteredMentions.length - 1)
+              const accent = getBotAccent(bot.id, mentionBots?.findIndex((m) => m.id === bot.id))
+              return (
+                <button
+                  key={bot.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    selectMention(bot)
+                  }}
+                  onMouseEnter={() => setMentionIndex(idx)}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                    active
+                      ? 'bg-indigo-50 text-indigo-900 dark:bg-indigo-950/80 dark:text-indigo-100'
+                      : 'text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <BotAvatar
+                    icon={bot.avatar_icon}
+                    name={bot.name}
+                    className={`h-6 w-6 rounded-lg text-xs ${accent.avatar}`}
+                    iconClassName="h-3.5 w-3.5"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-semibold">{bot.name}</span>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {formatBotMention(bot.name)}
+                      </span>
+                    </div>
+                    {bot.description && (
+                      <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                        {bot.description}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         <div className="flex items-end gap-2 rounded-2xl border border-slate-300 bg-white p-2 shadow-sm transition-colors focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:focus-within:border-indigo-400">
           <input
             ref={fileInputRef}
@@ -239,7 +375,20 @@ export function Composer({
           <textarea
             ref={textareaRef}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value
+              setText(nextVal)
+              updateMentionState(nextVal, e.target.selectionStart)
+            }}
+            onClick={(e) => updateMentionState(text, e.currentTarget.selectionStart)}
+            onKeyUp={(e) => {
+              if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+                updateMentionState(text, e.currentTarget.selectionStart)
+              }
+            }}
+            onBlur={() => {
+              setMentionMatch(null)
+            }}
             onKeyDown={handleKeyDown}
             disabled={disabled}
             rows={1}
@@ -248,9 +397,11 @@ export function Composer({
                 ? 'Drop files here to attach…'
                 : disabled
                   ? 'This conversation is read-only'
-                  : `Message ${botName?.trim() || 'AnyBot'}…`
+                  : placeholder || `Message ${botName?.trim() || 'AnyBot'}…`
             }
             aria-label="Message input"
+            aria-autocomplete={mentionBots && mentionBots.length > 0 ? 'list' : undefined}
+            aria-expanded={mentionOpen ? true : undefined}
             className="max-h-[200px] min-h-[40px] flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-6 text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50 dark:text-slate-100 dark:placeholder:text-slate-500"
           />
 
@@ -278,7 +429,10 @@ export function Composer({
           )}
         </div>
         <p className="mt-1.5 text-center text-[10px] text-slate-400 dark:text-slate-500">
-          <span className="hidden sm:inline">Shift+Enter for new line · </span>
+          <span className="hidden sm:inline">
+            {mentionBots && mentionBots.length > 0 ? 'Type @ to mention a bot · ' : ''}
+            Shift+Enter for new line ·{' '}
+          </span>
           Files up to {Math.round(maxUploadBytes / (1024 * 1024))} MB · Drag &amp; drop supported
         </p>
       </div>

@@ -115,6 +115,8 @@ export interface EnabledTools {
   shell: boolean
   web_search: boolean
   mcp_server_ids: string[]
+  delegation?: boolean
+  delegation_allowed_bot_ids?: string[]
 }
 
 export type ExecutionPolicy = 'safe_reads_auto' | 'approve_every' | 'auto_all'
@@ -150,6 +152,8 @@ export interface BotCreateInput {
 
 export type BotUpdateInput = Partial<BotCreateInput>
 
+export type ConversationKind = 'chat' | 'routine' | 'room'
+
 export interface Conversation {
   id: string
   user_id: string
@@ -158,7 +162,7 @@ export interface Conversation {
   provider_id_override: string | null
   model_id_override: string | null
   is_archived: boolean
-  kind: string
+  kind: ConversationKind
   last_message_at: string | null
   created_at: string
   updated_at: string
@@ -195,6 +199,31 @@ export type ToolCallStatus =
   | 'denied'
   | 'expired'
 
+export type DelegationMode = 'sync' | 'async'
+export type DelegationStatus = 'queued' | 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled'
+
+export interface DelegationRecord {
+  id: string
+  user_id?: string
+  parent_conversation_id: string | null
+  parent_message_id: string | null
+  caller_bot_id: string | null
+  caller_bot_name?: string | null
+  target_bot_id: string | null
+  target_bot_name?: string | null
+  target_conversation_id: string | null
+  depth: number
+  mode: DelegationMode
+  task: string
+  context: string | null
+  status: DelegationStatus
+  response_text: string | null
+  error: string | null
+  duration_ms: number | null
+  created_at: string
+  completed_at: string | null
+}
+
 export interface ToolCallItem {
   id: string
   name: string
@@ -209,6 +238,13 @@ export interface ToolCallItem {
   duration_ms?: number | null
   started_at?: string | null
   finished_at?: string | null
+  bot_id?: string | null
+  bot_name?: string | null
+  delegation_id?: string | null
+  target_bot_id?: string | null
+  target_bot_name?: string | null
+  mode?: DelegationMode | null
+  delegation_status?: DelegationStatus | null
 }
 
 export interface MessageUsage {
@@ -235,6 +271,8 @@ export interface Message {
   files?: FileRecord[]
   file_ids?: string[]
   notice?: string | null
+  sender_bot_id?: string | null
+  sender_bot_name?: string | null
 }
 
 export type FileKind = 'image' | 'document' | 'generated'
@@ -257,7 +295,39 @@ export interface FileRecord {
   created_at: string
 }
 
-// SSE Event Payloads (§6.3)
+// SSE Event Payloads (§6.3, §16.3)
+export interface SseTurnStartEvent {
+  bot_id: string
+  bot_name: string
+  avatar_icon?: string | null
+  turn_index: number
+  max_turns: number
+}
+
+export type RoomRunEndStatus = 'completed' | 'stopped' | 'partial_error' | 'failed'
+
+export interface SseRoomRunEndEvent {
+  room_id: string
+  turns_executed: number
+  stopped: boolean
+  status: RoomRunEndStatus
+}
+
+export interface SseDelegationUpdateEvent {
+  message_id?: string
+  tool_call_id?: string
+  delegation_id: string
+  caller_bot_id?: string | null
+  target_bot_id?: string | null
+  target_bot_name?: string | null
+  target_conversation_id?: string | null
+  mode?: DelegationMode
+  status: DelegationStatus
+  response_text?: string | null
+  error?: string | null
+  duration_ms?: number | null
+}
+
 export interface SseMessageStartEvent {
   conversation_id: string
   message_id: string
@@ -267,11 +337,16 @@ export interface SseMessageStartEvent {
   created_at?: string
   notice?: string | null
   seq?: number
+  bot_id?: string | null
+  bot_name?: string | null
+  avatar_icon?: string | null
 }
 
 export interface SseTokenEvent {
   message_id: string
   delta: string
+  bot_id?: string | null
+  bot_name?: string | null
 }
 
 export interface SseToolCallStartEvent {
@@ -280,6 +355,12 @@ export interface SseToolCallStartEvent {
   name: string
   arguments: Record<string, unknown> | string | null
   started_at?: string
+  bot_id?: string | null
+  bot_name?: string | null
+  delegation_id?: string | null
+  target_bot_id?: string | null
+  target_bot_name?: string | null
+  mode?: DelegationMode | null
 }
 
 export interface SseToolApprovalRequiredEvent {
@@ -289,6 +370,8 @@ export interface SseToolApprovalRequiredEvent {
   name: string
   arguments: Record<string, unknown> | string | null
   expires_at?: string
+  bot_id?: string | null
+  bot_name?: string | null
 }
 
 export interface SseToolCallResultEvent {
@@ -302,6 +385,13 @@ export interface SseToolCallResultEvent {
   output_file_id?: string | null
   duration_ms?: number | null
   finished_at?: string
+  bot_id?: string | null
+  bot_name?: string | null
+  delegation_id?: string | null
+  target_bot_id?: string | null
+  target_bot_name?: string | null
+  mode?: DelegationMode | null
+  delegation_status?: DelegationStatus | null
 }
 
 export interface SseMessageEndEvent {
@@ -309,23 +399,37 @@ export interface SseMessageEndEvent {
   finish_reason: 'stop' | 'stopped' | 'length' | 'error'
   usage?: MessageUsage | null
   notice?: string | null
+  bot_id?: string | null
+  bot_name?: string | null
 }
 
 export interface SseErrorEvent {
   message_id?: string
   code?: string
   message: string
+  bot_id?: string | null
+  bot_name?: string | null
+}
+
+export interface SseNoticeEvent {
+  message_id?: string
+  message: string
+  bot_id?: string | null
+  bot_name?: string | null
 }
 
 export type SseEvent =
+  | { event: 'turn_start'; id?: string; data: SseTurnStartEvent }
   | { event: 'message_start'; id?: string; data: SseMessageStartEvent }
   | { event: 'token'; id?: string; data: SseTokenEvent }
   | { event: 'tool_call_start'; id?: string; data: SseToolCallStartEvent }
   | { event: 'tool_approval_required'; id?: string; data: SseToolApprovalRequiredEvent }
   | { event: 'tool_call_result'; id?: string; data: SseToolCallResultEvent }
+  | { event: 'delegation_update'; id?: string; data: SseDelegationUpdateEvent }
   | { event: 'message_end'; id?: string; data: SseMessageEndEvent }
+  | { event: 'room_run_end'; id?: string; data: SseRoomRunEndEvent }
   | { event: 'error'; id?: string; data: SseErrorEvent }
-  | { event: 'notice'; id?: string; data: { message_id?: string; message: string } }
+  | { event: 'notice'; id?: string; data: SseNoticeEvent }
 
 export interface ApiErrorBody {
   detail?: string | { msg?: string; message?: string; code?: string }[]
@@ -371,6 +475,8 @@ export interface ToolApproval {
   decided_at?: string | null
   expires_at?: string | null
   created_at?: string
+  bot_id?: string | null
+  bot_name?: string | null
 }
 
 export interface ApprovalDecisionResponse {
@@ -522,4 +628,59 @@ export interface McpTool {
   namespaced_name: string
   description: string | null
   input_schema: Record<string, unknown> | null
+}
+
+// ---- Milestone 4: Multi-Bot Group Rooms (§16.3) ----
+export type RoomRoutingMode = 'round_robin' | 'coordinator'
+
+export interface RoomParticipant {
+  id?: string
+  bot_id: string
+  position: number
+  name?: string | null
+  bot_name?: string | null
+  avatar_icon?: string | null
+  description?: string | null
+  created_at?: string
+}
+
+export interface Room {
+  id: string
+  user_id: string
+  title: string
+  kind: 'room' | string
+  room_instructions: string | null
+  routing_mode: RoomRoutingMode
+  coordinator_bot_id: string | null
+  max_bot_turns: number
+  participants: RoomParticipant[]
+  is_archived?: boolean
+  last_message_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RoomCreateInput {
+  title: string
+  bot_ids: string[]
+  room_instructions?: string | null
+  routing_mode?: RoomRoutingMode
+  coordinator_bot_id?: string | null
+  max_bot_turns?: number
+}
+
+export interface RoomUpdateInput {
+  title?: string
+  room_instructions?: string | null
+  routing_mode?: RoomRoutingMode
+  coordinator_bot_id?: string | null
+  max_bot_turns?: number
+}
+
+export interface StopGenerationResponse {
+  stopped: boolean
+  room_id?: string
+  active_message_id?: string | null
+  ok?: boolean
+  status?: string
 }

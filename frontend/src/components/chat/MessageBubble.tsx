@@ -1,7 +1,9 @@
 import { AlertTriangle, Square, User as UserIcon } from 'lucide-react'
-import type { FileRecord, Message } from '../../types/api'
+import type { Bot, DelegationRecord, FileRecord, Message } from '../../types/api'
+import type { BotAccent } from '../../lib/rooms'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ToolCallCard } from './ToolCallCard'
+import { DelegationCard } from './DelegationCard'
 import { FileAttachmentCard } from './FileAttachment'
 import { Badge } from '../ui/Badge'
 import { BotAvatar } from '../common/BotAvatar'
@@ -10,6 +12,10 @@ export interface MessageBubbleProps {
   message: Message
   botName?: string
   botAvatar?: string | null
+  botAccent?: BotAccent
+  showBotBadge?: boolean
+  botMap?: Map<string, Bot>
+  delegationsById?: Map<string, DelegationRecord>
   attachedFiles?: FileRecord[]
   onApprovalDecision?: (
     messageId: string,
@@ -23,12 +29,17 @@ export function MessageBubble({
   message,
   botName = 'Assistant',
   botAvatar,
+  botAccent,
+  showBotBadge = false,
+  botMap,
+  delegationsById,
   attachedFiles = [],
   onApprovalDecision,
 }: MessageBubbleProps) {
   const isUser = message.role === 'user'
   const isStreaming = message.status === 'streaming' || message.status === 'pending'
   const files = message.files && message.files.length > 0 ? message.files : attachedFiles
+  const resolvedBotName = message.sender_bot_name || botName
 
   if (message.role === 'system') {
     return (
@@ -42,13 +53,17 @@ export function MessageBubble({
     <article
       data-testid={`message-${message.role}`}
       data-message-id={message.id}
+      data-sender-bot-id={message.sender_bot_id ?? undefined}
       className={`flex w-full gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
     >
       {!isUser && (
         <BotAvatar
           icon={botAvatar}
-          name={botName}
-          className="mt-0.5 h-8 w-8 rounded-xl bg-indigo-100 text-base font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
+          name={resolvedBotName}
+          className={`mt-0.5 h-8 w-8 rounded-xl text-base font-semibold ${
+            botAccent?.avatar ??
+            'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+          }`}
           iconClassName="h-4 w-4"
         />
       )}
@@ -56,10 +71,20 @@ export function MessageBubble({
       <div
         className={`flex max-w-[85%] flex-col gap-1.5 md:max-w-[78%] ${isUser ? 'items-end' : 'items-start'}`}
       >
-        <div className="flex items-center gap-2 px-1 text-[11px] text-slate-500 dark:text-slate-400">
-          <span className="font-medium text-slate-700 dark:text-slate-300">
-            {isUser ? 'You' : botName}
-          </span>
+        <div className="flex flex-wrap items-center gap-2 px-1 text-[11px] text-slate-500 dark:text-slate-400">
+          {isUser ? (
+            <span className="font-medium text-slate-700 dark:text-slate-300">You</span>
+          ) : showBotBadge && botAccent ? (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${botAccent.badge}`}
+            >
+              {resolvedBotName}
+            </span>
+          ) : (
+            <span className={`font-medium ${botAccent?.name ?? 'text-slate-700 dark:text-slate-300'}`}>
+              {resolvedBotName}
+            </span>
+          )}
           {!isUser && message.model_id && (
             <span className="font-mono text-[10px] opacity-80">{message.model_id}</span>
           )}
@@ -86,7 +111,9 @@ export function MessageBubble({
           className={`w-full rounded-2xl px-4 py-2.5 ${
             isUser
               ? 'bg-indigo-600 text-white dark:bg-indigo-500'
-              : 'border border-slate-200 bg-white text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100'
+              : `border border-slate-200 bg-white text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 ${
+                  showBotBadge && botAccent ? `border-l-4 ${botAccent.border}` : ''
+                }`
           }`}
         >
           {isUser ? (
@@ -97,18 +124,37 @@ export function MessageBubble({
             <>
               {message.tool_calls && message.tool_calls.length > 0 && (
                 <div className="mb-2">
-                  {message.tool_calls.map((tc) => (
-                    <ToolCallCard
-                      key={tc.id}
-                      toolCall={tc}
-                      onApprovalDecision={
-                        onApprovalDecision
-                          ? (toolCallId, approvalId, decision) =>
-                              onApprovalDecision(message.id, toolCallId, approvalId, decision)
-                          : undefined
-                      }
-                    />
-                  ))}
+                  {message.tool_calls.map((tc) => {
+                    if (tc.name === 'delegate_to_bot' || tc.name === 'message_bot') {
+                      const matchedDelegation = tc.delegation_id
+                        ? delegationsById?.get(tc.delegation_id) ?? null
+                        : null
+                      return (
+                        <DelegationCard
+                          key={tc.id}
+                          toolCall={tc}
+                          delegation={matchedDelegation}
+                          botMap={botMap}
+                          callerBotName={showBotBadge ? resolvedBotName : tc.bot_name}
+                          callerBotAccent={showBotBadge ? botAccent : undefined}
+                        />
+                      )
+                    }
+                    return (
+                      <ToolCallCard
+                        key={tc.id}
+                        toolCall={tc}
+                        botName={showBotBadge ? resolvedBotName : tc.bot_name}
+                        botAccent={showBotBadge ? botAccent : undefined}
+                        onApprovalDecision={
+                          onApprovalDecision
+                            ? (toolCallId, approvalId, decision) =>
+                                onApprovalDecision(message.id, toolCallId, approvalId, decision)
+                            : undefined
+                        }
+                      />
+                    )
+                  })}
                 </div>
               )}
 
@@ -116,9 +162,9 @@ export function MessageBubble({
                 <MarkdownRenderer content={message.content} streaming={isStreaming} />
               ) : isStreaming ? (
                 <div className="flex items-center gap-1.5 py-1 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500 [animation-delay:150ms]" />
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500 [animation-delay:300ms]" />
+                  <span className={`h-1.5 w-1.5 animate-pulse rounded-full ${botAccent?.dot ?? 'bg-indigo-500'}`} />
+                  <span className={`h-1.5 w-1.5 animate-pulse rounded-full ${botAccent?.dot ?? 'bg-indigo-500'} [animation-delay:150ms]`} />
+                  <span className={`h-1.5 w-1.5 animate-pulse rounded-full ${botAccent?.dot ?? 'bg-indigo-500'} [animation-delay:300ms]`} />
                   <span className="ml-1">Thinking…</span>
                 </div>
               ) : null}
