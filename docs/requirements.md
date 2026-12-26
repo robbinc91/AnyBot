@@ -18,10 +18,11 @@ Build a custom, self-hosted AI assistant platform inspired by Grok Bot that the 
 
 To deliver a working, testable product early while covering every requested feature:
 
-- **Milestone 1 (P0 — Core Platform & PWA MVP):** Multi-user auth, LLM provider management (cloud + local), custom bots/agents, streaming chat, file uploads, Docker deployment, and installable PWA.
-- **Milestone 2 (P0 — Agentic Capabilities):** Persistent memory, sandboxed server-side tool/shell execution, web search & fetch, scheduled routines, and MCP integrations.
-- **Milestone 3 (P1 — Native Clients):** Native Android client connecting to the self-hosted server, followed by native Windows desktop client.
-- **Backlog (P2 — Future Enhancements):** Multi-bot group rooms, voice input/output, push notifications via WebPush/FCM, usage/cost dashboards.
+- **Milestone 1 (P0 — Core Platform & PWA MVP)** *(Completed — `v0.1.0-m1`)*: Multi-user auth, LLM provider management (cloud + local), custom bots/agents, streaming chat, file uploads, Docker deployment, and installable PWA.
+- **Milestone 2 (P0 — Agentic Capabilities)** *(Completed — `v0.2.0-m2`)*: Persistent memory, sandboxed server-side tool/shell execution, web search & fetch, scheduled routines, and MCP integrations.
+- **Milestone 3 (P1 — Native Clients)** *(In Progress)*: Native Android client first, then native Windows desktop client, with full M1+M2 feature parity against the self-hosted `/api/v1` backend.
+- **Milestone 4 (P1 — Multi-Bot Collaboration)** *(Queued next, right after Milestone 3)*: Direct bot-to-bot messaging/delegation tools and multi-bot group chat rooms within a user's workspace.
+- **Backlog (P2 — Future Enhancements):** Voice input/output & live voice calls, push notifications via WebPush/FCM, usage/cost dashboards.
 
 ---
 
@@ -184,12 +185,41 @@ To deliver a working, testable product early while covering every requested feat
 ### 4.12 Native Clients — Android First, Then Windows (Milestone 3 — P1)
 
 **User Stories:**
-- As a User, I want a native Android app (first) and a native Windows desktop app (second) that connect to my self-hosted server URL with the same full feature set as the PWA.
+- As a User, I want a native Android app (delivered first) and a native Windows desktop app (delivered second) that connect to my self-hosted AnyBot server URL (HTTPS or local LAN/Tailscale HTTP) with full M1+M2 feature parity.
+- As a User, I want my credentials stored in platform secure storage, sessions refreshed automatically, and native UX polish (mobile ergonomics & share/file picking on Android; multi-pane layout & keyboard shortcuts on Windows).
 
-**Acceptance Criteria:**
-- [ ] **AC-12.1:** Both clients allow configuring a custom server URL (HTTPS or local LAN/Tailscale URL) on the sign-in screen and store auth tokens securely (Android Keystore / Windows Credential Manager).
-- [ ] **AC-12.2:** Feature parity with PWA for chat streaming, bot switching, file upload/download, tool approvals, memory management, and routine management.
-- [ ] **AC-12.3:** Android client builds as a signed/installable APK; Windows client builds as an installable desktop package (MSIX/EXE).
+#### 4.12.1 Server Connection, Auth & Session Lifecycle
+- [ ] **AC-12.1 (Custom Server URL & Health Probe):** Setup and sign-in screens accept any custom server URL (HTTPS or local LAN/Tailscale HTTP such as `http://192.168.x.x:8080`, normalizing trailing slashes), probe `GET /api/v1/health` before sign-in, display clear reachability/error feedback (unreachable host, invalid URL, TLS/protocol mismatch), and persist the last-used server URL.
+- [ ] **AC-12.2 (Secure Token Storage & JSON-Body Refresh Rotation):** Access and refresh tokens are stored exclusively in OS secure storage (Android Keystore / Windows Credential Manager), never in plaintext storage or logs. When an access token expires (`401`), the client transparently refreshes via JSON-body `POST /api/v1/auth/refresh`, persists the rotated refresh token, and retries the failed request once; if refresh fails or is revoked, local tokens are cleared and the user is returned cleanly to sign-in.
+- [ ] **AC-12.3 (Auth Flows, Forced Password Change & Server Switching):** Supports email/username + password login, first-time Admin bootstrap when zero users exist, self-registration when enabled on the server, forced password change when `must_change_password` is `true` (blocking app access until updated), and explicit Logout / Switch Server actions that revoke/clear stored tokens and cached user state without leaking data between accounts or servers.
+
+#### 4.12.2 Feature Parity with M1+M2 PWA
+- [ ] **AC-12.4 (Streaming Chat, Stop, Re-Attach & Reconnect):** Real-time SSE token streaming for chat responses with a working **Stop** button to cancel generation, automatic re-attach to an active run when reopening or foregrounding a conversation, and a visible reconnect/offline banner when connectivity drops or recovers.
+- [ ] **AC-12.5 (Rich Message Rendering & Per-Chat Model Override):** Messages render Markdown (headings, lists, tables, links, inline and fenced code blocks with syntax highlighting and one-tap **Copy**) and allow overriding the LLM provider/model per chat while defaulting to the selected bot's configured model.
+- [ ] **AC-12.6 (Bots & LLM Providers CRUD):** Full create, read, update, and delete flows for Custom Bots (name, system prompt, default provider/model, enabled tools, memory, and MCP servers) and LLM Providers (cloud + local endpoints, encrypted API keys never echoed back, and a working **Test Connection** button with clear pass/fail feedback).
+- [ ] **AC-12.7 (Files & Vision Attachments):** Users can upload files and images into conversations (device file picker/gallery on Android; file picker/drag-and-drop on Windows), preview attached images sent to vision-capable models, and download uploaded or assistant-generated files to the device.
+- [ ] **AC-12.8 (Live Tool-Call Cards, Approvals & Truncated Output):** Chat displays live expandable tool-call cards (tool name, arguments, running/completed/failed status), inline **Approve / Deny** controls for gated sandbox commands (handling timeouts/rejections cleanly), and a download/full-output action whenever tool output is truncated.
+- [ ] **AC-12.9 (Memories, Routines & MCP Servers):** Full management UI matching the PWA for Persistent Memories (list, search, create, edit, delete across User-global and Bot-specific scopes), Scheduled Routines (create, edit, cron/timezone, pause/resume, manual **Run now**, delete, and run history viewer), and MCP Servers (create/edit/delete `streamable-http`/`sse` and Admin-gated `stdio`, view discovered tools, and toggle per bot).
+- [ ] **AC-12.10 (Admin Panel):** When signed in as an Admin, provides the Admin panel to list/create/disable users, reset passwords (setting `must_change_password`), manage server-wide default providers, toggle self-registration, and view server health; hidden and inaccessible for standard Users.
+
+#### 4.12.3 Platform-Specific UX & Packaging (Android First, Then Windows)
+- [ ] **AC-12.11 (Android Mobile UX & LAN Networking):** Adaptive mobile layout (navigation drawer, bottom sheets, touch-friendly targets, keyboard-safe composer, portrait/landscape support), native file/photo picker and Android Share target support to send text/files into a chat, and explicit Android network-security cleartext HTTP support for local LAN/Tailscale URLs (e.g., `http://192.168.x.x:8080`) alongside HTTPS.
+- [ ] **AC-12.12 (Android Installable APK):** Automated reproducible build produces an installable Android APK artifact with documented build/install steps and passing unit/widget tests.
+- [ ] **AC-12.13 (Windows Desktop UX & Shortcuts):** Responsive multi-pane desktop layout (sidebar + chat pane + collapsible details/drawer), native file picker and drag-and-drop upload, and desktop keyboard shortcuts (`Ctrl+N` new chat, `Ctrl+K` quick switch/search, `Enter` send / `Shift+Enter` newline, `Esc` stop/dismiss).
+- [ ] **AC-12.14 (Windows Installable Package via CI):** Automated CI build (GitHub Actions Windows runner) produces an installable Windows desktop package (EXE installer and/or MSIX) with documented build/install steps and passing unit/widget tests.
+
+---
+
+### 4.13 Multi-Bot Collaboration — Direct Messaging & Group Rooms (Milestone 4 — P1, Queued After M3)
+
+**User Stories:**
+- As a User, I want my custom bots to message and delegate tasks to each other (1:1 bot-to-bot handoffs) so specialized bots can collaborate on complex work.
+- As a User, I want multi-bot group chat rooms where I can add several of my bots to one thread and let them coordinate or respond by mention/role.
+
+**Planned Scope (detailed `AC-13.x` acceptance criteria to be finalized before M4 kickoff):**
+- Direct bot-to-bot messaging/delegation tool (sync/async handoff with structured payload, loop/depth limits, and visibility in chat/audit logs).
+- Multi-bot group chat rooms with participant management, mention/turn routing, and streaming replies per bot.
+- Strict tenant isolation: bots may only communicate with other bots owned by the same user (never across different users).
 
 ---
 
@@ -210,6 +240,7 @@ To deliver a working, testable product early while covering every requested feat
 ## 6. Out of Scope for Initial Releases (Backlog)
 
 - Live voice calls / real-time audio streaming
-- Multi-bot group chat rooms with agent-to-agent autonomous messaging
+- Push notifications (WebPush / FCM)
+- Usage and token/cost analytics dashboards
 - Built-in billing/subscription system
 - Public SaaS multi-tenant signup portal
