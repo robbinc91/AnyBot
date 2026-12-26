@@ -51,6 +51,8 @@ Thumbs.db
 key.properties
 android/key.properties
 **/android/key.properties
+# Allow Dart source directories named data/ inside Flutter client
+!clients/**/lib/**/data/
 # Flutter build and tool caches
 clients/**/.dart_tool/
 clients/**/build/
