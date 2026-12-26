@@ -1,0 +1,172 @@
+name: Clients (Flutter)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "clients/**"
+      - ".github/workflows/clients.yml"
+  pull_request:
+    paths:
+      - "clients/**"
+      - ".github/workflows/clients.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_APP_DIR: clients/anybot_app
+
+jobs:
+  # Gate: passes (and lets the build jobs skip) until the Flutter scaffold lands.
+  check-scaffold:
+    name: Check Flutter scaffold
+    runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.check.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        name: Look for clients/anybot_app/pubspec.yaml
+        run: |
+          if [ -f "$FLUTTER_APP_DIR/pubspec.yaml" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Flutter scaffold found; client jobs will run."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No $FLUTTER_APP_DIR/pubspec.yaml yet; client jobs will be skipped."
+          fi
+
+  analyze-and-test:
+    name: Flutter analyze & test
+    needs: check-scaffold
+    if: needs.check-scaffold.outputs.exists == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/anybot_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Flutter version
+        run: flutter --version
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+      - name: Test
+        run: flutter test
+
+  build-android:
+    name: Android release APK
+    needs: [check-scaffold, analyze-and-test]
+    if: needs.check-scaffold.outputs.exists == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/anybot_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Configure release signing (only when all signing secrets are set)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] \
+             && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            umask 077
+            KEYSTORE="$PWD/android/app/upload-keystore.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            {
+              echo "storePassword=${ANDROID_KEYSTORE_PASSWORD}"
+              echo "keyPassword=${ANDROID_KEY_PASSWORD}"
+              echo "keyAlias=${ANDROID_KEY_ALIAS}"
+              echo "storeFile=${KEYSTORE}"
+            } > android/key.properties
+            echo "Release signing configured from repository secrets."
+          else
+            echo "Signing secrets not fully configured; building with the default (debug) signing fallback."
+          fi
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Build release APK
+        run: flutter build apk --release
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: anybot-android-apk
+          path: clients/anybot_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove signing material
+        if: always()
+        run: rm -f android/key.properties android/app/upload-keystore.jks
+
+  build-windows:
+    name: Windows desktop package
+    needs: [check-scaffold, analyze-and-test]
+    if: needs.check-scaffold.outputs.exists == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clients/anybot_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Build Windows release
+        run: flutter build windows --release
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $release = "build/windows/x64/runner/Release"
+          if (-not (Test-Path $release)) { throw "Release output not found at $release" }
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Compress-Archive -Path "$release/*" -DestinationPath dist-windows/anybot-windows-x64.zip -Force
+      - name: Build MSIX (if configured)
+        shell: pwsh
+        run: |
+          if (Select-String -Path pubspec.yaml -Pattern '^msix_config:' -Quiet) {
+            dart run msix:create --build-windows false
+            $msix = Get-ChildItem -Path build/windows -Recurse -Filter *.msix
+            if (-not $msix) { throw "msix_config present but no .msix was produced" }
+            $msix | Copy-Item -Destination dist-windows/
+          } else {
+            Write-Host "No msix_config in pubspec.yaml; skipping MSIX packaging."
+          }
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: anybot-windows-package
+          path: clients/anybot_app/dist-windows/*
+          if-no-files-found: error
+          retention-days: 14

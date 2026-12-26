@@ -87,3 +87,30 @@ lint: backend-lint frontend-lint frontend-typecheck ## Lint backend and frontend
 
 test: backend-test ## Run backend and frontend tests
 	cd $(FRONTEND) && npm test
+# ---- Flutter native clients (Milestone 3) ----
+FLUTTER ?= $(shell command -v flutter 2>/dev/null || echo /home/box/sdks/flutter/bin/flutter)
+FLUTTER_APP_DIR ?= clients/anybot_app
+
+.PHONY: flutter-analyze flutter-test build-android-apk
+
+flutter-analyze: ## Analyze the Flutter client (clients/anybot_app)
+	@if [ ! -f "$(FLUTTER_APP_DIR)/pubspec.yaml" ]; then \
+	  echo "Skipping: $(FLUTTER_APP_DIR)/pubspec.yaml not found (Flutter scaffold not created yet)"; \
+	else \
+	  cd $(FLUTTER_APP_DIR) && $(FLUTTER) pub get && $(FLUTTER) analyze; \
+	fi
+
+flutter-test: ## Run Flutter client tests (clients/anybot_app)
+	@if [ ! -f "$(FLUTTER_APP_DIR)/pubspec.yaml" ]; then \
+	  echo "Skipping: $(FLUTTER_APP_DIR)/pubspec.yaml not found (Flutter scaffold not created yet)"; \
+	else \
+	  cd $(FLUTTER_APP_DIR) && $(FLUTTER) pub get && $(FLUTTER) test; \
+	fi
+
+build-android-apk: ## Build the Flutter client release APK (clients/anybot_app)
+	@if [ ! -f "$(FLUTTER_APP_DIR)/pubspec.yaml" ]; then \
+	  echo "Skipping: $(FLUTTER_APP_DIR)/pubspec.yaml not found (Flutter scaffold not created yet)"; \
+	else \
+	  cd $(FLUTTER_APP_DIR) && $(FLUTTER) pub get && $(FLUTTER) build apk --release && \
+	  ls -la build/app/outputs/flutter-apk/; \
+	fi

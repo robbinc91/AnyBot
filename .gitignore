@@ -44,3 +44,19 @@ backups/
 *.swo
 .DS_Store
 Thumbs.db
+# Flutter / Android clients (Milestone 3)
+# Android signing secrets - never commit
+*.jks
+*.keystore
+key.properties
+android/key.properties
+**/android/key.properties
+# Flutter build and tool caches
+clients/**/.dart_tool/
+clients/**/build/
+clients/**/.flutter-plugins
+clients/**/.flutter-plugins-dependencies
+clients/**/.packages
+clients/**/dist-windows/
+clients/**/android/local.properties
+clients/**/android/.gradle/
