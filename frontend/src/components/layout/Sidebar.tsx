@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -21,6 +21,7 @@ import { useAuthStore } from '../../stores/authStore'
 import { useUiStore } from '../../stores/uiStore'
 import { formatRelativeTime } from '../../lib/format'
 import { ThemeToggle } from '../ui/ThemeToggle'
+import { botOptionLabel } from '../../lib/botAvatar'
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const navigate = useNavigate()
@@ -32,7 +33,11 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
   const [search, setSearch] = useState('')
   const [showArchived, setShowArchived] = useState(false)
-  const [selectedBotId, setSelectedBotId] = useState<string>('')
+  // Bot chosen in the selector, tagged with the route it was chosen on, so a choice
+  // never leaks into a different conversation the user navigates to afterwards.
+  const [botChoice, setBotChoice] = useState<{ routeId: string | null; botId: string } | null>(
+    null,
+  )
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
 
@@ -50,17 +55,47 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       }),
   })
 
+  // The conversation currently open in the chat pane (shares ChatPage's cache entry).
+  const { data: openConversation } = useQuery({
+    queryKey: ['conversation', conversationId],
+    queryFn: () => conversationsApi.get(conversationId!),
+    enabled: Boolean(conversationId),
+  })
+  const openConversationBotId = openConversation?.bot_id ?? null
+
+  const routeId = conversationId ?? null
+  const chosenBotId = botChoice && botChoice.routeId === routeId ? botChoice.botId : ''
+  const setSelectedBotId = (botId: string) => setBotChoice({ routeId, botId })
+
   const defaultBot = bots.find((b) => b.is_default) ?? bots[0]
-  const activeBotId = selectedBotId || defaultBot?.id || ''
+  // While a conversation is open, the selector reflects that conversation's bot (the bot
+  // messages are actually sent to) unless the user just picked another bot here.
+  const activeBotId = conversationId
+    ? chosenBotId || openConversationBotId || defaultBot?.id || ''
+    : chosenBotId || defaultBot?.id || ''
 
   const createConvoMutation = useMutation({
     mutationFn: (botId: string) => conversationsApi.create({ bot_id: botId }),
     onSuccess: (convo) => {
+      const abandonedId = abandonedEmptyIdRef.current
+      abandonedEmptyIdRef.current = null
+      if (abandonedId && abandonedId !== convo.id) {
+        // Best-effort cleanup of the unused empty draft from the previous bot.
+        conversationsApi
+          .delete(abandonedId)
+          .catch(() => undefined)
+          .finally(() => {
+            void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+          })
+      }
       void queryClient.invalidateQueries({ queryKey: ['conversations'] })
       navigate(`/c/${convo.id}`)
       onNavigate?.()
     },
     onError: (err: unknown) => {
+      abandonedEmptyIdRef.current = null
+      // Revert the selector to the bot that still owns the open conversation.
+      if (openConversationBotId) setSelectedBotId(openConversationBotId)
       pushToast(err instanceof Error ? err.message : 'Failed to create conversation.', 'error')
     },
   })
@@ -90,6 +125,26 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       pushToast(err instanceof Error ? err.message : 'Failed to delete conversation.', 'error')
     },
   })
+
+  // Empty "New conversation" left behind when the user switches bots before sending.
+  const abandonedEmptyIdRef = useRef<string | null>(null)
+
+  const handleBotChange = (nextBotId: string) => {
+    setSelectedBotId(nextBotId)
+    if (!conversationId || !nextBotId) return
+    // Loaded and already owned by the chosen bot: nothing to switch.
+    if (openConversation && openConversationBotId === nextBotId) return
+
+    // The open conversation belongs to a different bot. Switch the active context to a
+    // fresh conversation for the newly selected bot so messages never silently go to
+    // the previous bot.
+    const isEmptyDraft =
+      Boolean(openConversation) &&
+      !openConversation?.last_message_at &&
+      openConversation?.title === 'New conversation'
+    abandonedEmptyIdRef.current = isEmptyDraft ? conversationId : null
+    createConvoMutation.mutate(nextBotId)
+  }
 
   const handleNewChat = () => {
     if (!activeBotId) {
@@ -144,13 +199,13 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <select
             aria-label="Select bot for new conversation"
             value={activeBotId}
-            onChange={(e) => setSelectedBotId(e.target.value)}
+            onChange={(e) => handleBotChange(e.target.value)}
+            disabled={createConvoMutation.isPending}
             className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           >
             {bots.map((b) => (
               <option key={b.id} value={b.id}>
-                {b.avatar_icon ? `${b.avatar_icon} ` : ''}
-                {b.name}
+                {botOptionLabel(b)}
               </option>
             ))}
           </select>

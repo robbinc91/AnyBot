@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot as BotIcon, MessageSquarePlus, Sparkles } from 'lucide-react'
+import { MessageSquarePlus, Sparkles } from 'lucide-react'
 import {
   adminApi,
   botsApi,
@@ -19,6 +19,7 @@ import { MessageBubble } from '../../components/chat/MessageBubble'
 import { Composer } from '../../components/chat/Composer'
 import { Badge } from '../../components/ui/Badge'
 import { Spinner } from '../../components/ui/Spinner'
+import { BotAvatar } from '../../components/common/BotAvatar'
 
 function upsertToolCall(list: ToolCallItem[], next: ToolCallItem): ToolCallItem[] {
   const idx = list.findIndex((t) => t.id === next.id)
@@ -88,9 +89,12 @@ export function ChatPage() {
                   disabled={startChatWithBot.isPending}
                   className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-indigo-400 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-500"
                 >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-lg dark:bg-indigo-950">
-                    {b.avatar_icon || <BotIcon className="h-5 w-5 text-indigo-500" />}
-                  </div>
+                  <BotAvatar
+                    icon={b.avatar_icon}
+                    name={b.name}
+                    className="h-10 w-10 rounded-xl bg-indigo-50 text-lg dark:bg-indigo-950"
+                    iconClassName="h-5 w-5 text-indigo-500"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -241,6 +245,10 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
       switch (evt.event) {
         case 'message_start': {
           const d = evt.data
+          // The backend auto-titles a "New conversation" when the first user
+          // message is persisted, so refresh the conversation + list now.
+          void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId] })
+          void queryClient.invalidateQueries({ queryKey: ['conversations'] })
           setStreamingMsgId(d.message_id)
           if (typeof d.seq === 'number' && d.seq > lastSeqRef.current) {
             lastSeqRef.current = d.seq
@@ -402,6 +410,7 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
           setIsStopping(false)
           setStreamingMsgId(null)
           void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+          void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId] })
           break
         }
         case 'error': {
@@ -420,7 +429,7 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
         }
       }
     },
-    [queryClient, user?.id],
+    [conversationId, queryClient, user?.id],
   )
 
   const syncMissedMessages = useCallback(async () => {
@@ -536,6 +545,7 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
         setIsStopping(false)
         setStreamingMsgId(null)
         void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+        void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId] })
         if (files.length > 0) {
           void queryClient.invalidateQueries({ queryKey: ['files', conversationId] })
         }
@@ -636,9 +646,12 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
             </div>
           ) : messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100 text-xl dark:bg-indigo-950">
-                {bot?.avatar_icon || <BotIcon className="h-6 w-6 text-indigo-500" />}
-              </div>
+              <BotAvatar
+                icon={bot?.avatar_icon}
+                name={bot?.name ?? 'AnyBot'}
+                className="h-12 w-12 rounded-2xl bg-indigo-100 text-xl dark:bg-indigo-950"
+                iconClassName="h-6 w-6 text-indigo-500"
+              />
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 {bot?.name ?? 'AnyBot'}
               </h2>
@@ -664,6 +677,7 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
         <Composer
           conversationId={conversationId}
           botId={conversation?.bot_id ?? undefined}
+          botName={bot?.name ?? undefined}
           disabled={Boolean(conversation?.is_archived)}
           disabledReason="This conversation is archived and read-only."
           isStreaming={isStreaming}
