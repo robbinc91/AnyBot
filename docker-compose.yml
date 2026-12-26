@@ -1,6 +1,7 @@
 # AnyBot self-hosted stack.
 # Usage: cp .env.example .env && docker compose up -d --build
 # Optional M2 search:  docker compose --profile search up -d
+# M2 sandbox image:    make sandbox-build   (docker build -t anybot-sandbox:latest deploy/sandbox)
 name: anybot
 
 services:
@@ -33,6 +34,20 @@ services:
       retries: 12
     networks: [anybot]
 
+  # M2: one-shot root helper that prepares the shared workspaces volume so the
+  # backend (uid 10001) and sandbox containers (uid 10002) can both read and
+  # write /data/workspaces/<user_id> (default POSIX ACLs). Exits when done.
+  workspaces-init:
+    build:
+      context: ./deploy/workspaces-init
+    image: anybot-workspaces-init:local
+    restart: "no"
+    volumes:
+      - workspaces:/data/workspaces
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+
   backend:
     build:
       context: ./backend
@@ -46,6 +61,17 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       UPLOADS_DIR: ${UPLOADS_DIR:-/data/uploads}
       WORKSPACES_DIR: ${WORKSPACES_DIR:-/data/workspaces}
+      # M2 sandbox: Docker API only through the restricted socket proxy (never the raw socket).
+      DOCKER_HOST: ${DOCKER_HOST:-tcp://docker-proxy:2375}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-anybot-sandbox:latest}
+      SANDBOX_WORKSPACES_VOLUME: ${SANDBOX_WORKSPACES_VOLUME:-anybot_workspaces}
+      SANDBOX_CPU_LIMIT: ${SANDBOX_CPU_LIMIT:-1.0}
+      SANDBOX_MEMORY_LIMIT: ${SANDBOX_MEMORY_LIMIT:-512m}
+      SANDBOX_PIDS_LIMIT: ${SANDBOX_PIDS_LIMIT:-128}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-60}
+      SANDBOX_TMPFS_SIZE: ${SANDBOX_TMPFS_SIZE:-128m}
+      # M2 web search (SearXNG is only running with --profile search).
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
     volumes:
       - uploads:/data/uploads
       - workspaces:/data/workspaces
@@ -54,6 +80,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      docker-proxy:
+        condition: service_healthy
+      workspaces-init:
+        condition: service_completed_successfully
     expose:
       - "8000"
     healthcheck:
@@ -68,7 +98,52 @@ services:
       timeout: 5s
       retries: 6
       start_period: 20s
-    networks: [anybot]
+    networks: [anybot, docker-proxy-net]
+
+  # M2: restricted Docker socket proxy. Only the backend can reach it, only on the
+  # internal docker-proxy-net network, and no host port is published.
+  # Allowed: /containers/* (list, inspect, create, start, stop, kill, wait, logs,
+  # exec-create, delete) and /exec/* (exec start/inspect), plus GET and POST/DELETE.
+  # Everything else (images, volumes, networks, build, swarm, secrets, ...) is 403.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: ${DOCKER_PROXY_LOG_LEVEL:-warning}
+      CONTAINERS: "1"
+      EXEC: "1"
+      POST: "1"
+      # Read-only defaults that are harmless and useful for health checks.
+      PING: "1"
+      VERSION: "1"
+      EVENTS: "0"
+      AUTH: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      CONFIGS: "0"
+      DISTRIBUTION: "0"
+      GRPC: "0"
+      IMAGES: "0"
+      INFO: "0"
+      NETWORKS: "0"
+      NODES: "0"
+      PLUGINS: "0"
+      SECRETS: "0"
+      SERVICES: "0"
+      SESSION: "0"
+      SWARM: "0"
+      SYSTEM: "0"
+      TASKS: "0"
+      VOLUMES: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    networks: [docker-proxy-net]
 
   # Nginx entrypoint: builds the frontend bundle (multi-stage) and serves it,
   # proxying /api/ to the backend. The only service that publishes a host port.
@@ -107,7 +182,14 @@ volumes:
   pgdata:
   uploads:
   workspaces:
+    # Fixed name so the backend can reference it in sandbox volume mounts
+    # (SANDBOX_WORKSPACES_VOLUME). Override both together if you rename it.
+    name: ${SANDBOX_WORKSPACES_VOLUME:-anybot_workspaces}
 
 networks:
   anybot:
     driver: bridge
+  # Internal network: no outbound or inbound routing, shared only by backend and docker-proxy.
+  docker-proxy-net:
+    internal: true
+
