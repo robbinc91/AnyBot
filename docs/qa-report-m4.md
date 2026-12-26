@@ -1,9 +1,9 @@
 # AnyBot Milestone 4 — QA Verification Report
 
-- **Verdict:** **FAIL** *(2 blocking S2 bugs: `BUG-M4-01`, `BUG-M4-02`)*
+- **Verdict:** **PASS** *(re-verification on `main` `fbcb181`: `BUG-M4-01`, `BUG-M4-02`, and `OBS-M4-01` are FIXED & VERIFIED; the original Phase 2 verdict on `5177487` was FAIL)*
 - **Date:** Saturday, Dec 26, 2026 (UTC-5)
 - **Target commit:** `main` at `5177487` (`5177487375a50d2d50bf0c4c23ba7658a28200cf`)
-- **QA branch:** `qa/m4-test-suite` (isolated worktree `/workspace/projects/anybot-wt-m4-qa`)
+- **QA branch:** `qa/m4-reverify` (isolated worktree `/workspace/projects/anybot-wt-m4-qa`), re-verifying `main` `fbcb181`; original Phase 2 run on `qa/m4-test-suite` (`5aaa6a0`) against `5177487`
 - **Environment:** Isolated Docker Compose stack (`anybot-qa-m4`, `/tmp/anybot-qa-m4.env`, torn down cleanly after run): PostgreSQL 16 (`pgvector/pgvector:pg16`), Redis 7 (`redis:7-alpine`), restricted `docker-proxy`, `anybot-sandbox:latest`, `anybot-backend:qa-m4`, `anybot-nginx:qa-m4`, `qa/mock_llm/m4_server.py`, `qa/mock_web/server.py`, `qa/mock_mcp/server.py`.
 - **Scope:** `docs/requirements.md` §4.13 (`AC-13.1`–`AC-13.13`), `docs/architecture.md` §16 (including §16.4 rulings), `docs/test-plan-m4.md`.
 
@@ -19,6 +19,36 @@ However, live testing and Playwright visual screenshot inspection uncovered **2 
 2. **`BUG-M4-02` (S2, Backend Engineer) — Live room SSE `message_start` emits `user_message_id == message_id`**, causing the PWA (`RoomsPage.tsx`) to merge streamed bot tokens directly into the user's purple chat bubble (`@"Backend Engineer" please checkBE_ROOM_REPLY`) and render a duplicate user bubble until page reload.
 
 Fix both S2 bugs on `main` and request a targeted QA re-verification pass to turn the verdict **PASS**.
+
+---
+
+## Re-Verification Pass (`fbcb181`)
+
+- **Date:** Saturday, Dec 26, 2026 (UTC-5)
+- **Target:** `main` at `fbcb181` (merge of `backend/m4-qa-fixes` `be46d38`)
+- **QA branch:** `qa/m4-reverify`, isolated worktree `/workspace/projects/anybot-wt-m4-qa` (main working tree `/workspace/projects/anybot` untouched)
+- **Verdict:** **PASS**
+
+| Check | Result | Exact output |
+| :--- | :--- | :--- |
+| `ruff check .` (backend, ruff 0.17.8) | **PASS** | `All checks passed!` (exit 0) |
+| `ruff format --check .` (backend) | **PASS** | `90 files already formatted` (exit 0) — `OBS-M4-01` fixed |
+| `pytest` (backend, `/tmp/qa-be-venv`) | **PASS** | `114 passed in 22.12s` |
+| Backend image rebuild | **PASS** | `anybot-backend:qa-m4` rebuilt (`6ca0eea21e47`); image contains `user_message_id=run.user_message_id` (`rooms.py:971`) and `drop_constraint("valid_max_bot_turns"/"valid_routing_mode")` (`0004:308-309`) |
+| PG16 `alembic upgrade head` | **PASS** | PostgreSQL 16.16; entrypoint + explicit `alembic upgrade head` (exit 0); `alembic current` = `0004_m4_multibot (head)` |
+| PG16 `alembic downgrade 0003_m2_routines_mcp_align` | **PASS** | `Running downgrade 0004_m4_multibot -> 0003_m2_routines_mcp_align`, exit 0; `alembic current` = `0003_m2_routines_mcp_align`; `bot_delegations`, `conversation_participants`, room columns and `ck_conversations_*` constraints all gone — `BUG-M4-01` fixed |
+| PG16 `alembic upgrade head` (re-upgrade) | **PASS** | `Running upgrade 0003_m2_routines_mcp_align -> 0004_m4_multibot`, exit 0; `alembic current` = `0004_m4_multibot (head)`; `bot_delegations`, `conversation_participants`, `routing_mode`, `max_bot_turns`, `coordinator_bot_id`, `ck_conversations_valid_routing_mode`, `ck_conversations_valid_max_bot_turns` restored |
+| Live room SSE `message_start` IDs (`test_10`, new) | **PASS** | `message_start message_id=d5727104-c094-4222-9c4b-05bb08825251 user_message_id=a5154b9d-cce9-4787-a08f-8be5d88544a0 persisted_user_msg_id=a5154b9d-cce9-4787-a08f-8be5d88544a0` — `user_message_id != message_id`, `user_message_id == persisted user message id`, `message_id` is a persisted assistant message — `BUG-M4-02` fixed |
+| `qa/api/test_m4_live.py` (live stack) | **PASS** | `10 passed in 6.48s` (original 9 + new `test_10` regression) |
+| Playwright `qa/e2e/m4_e2e.mjs` (1440×900 + 375×812) | **PASS** | `E2E SUMMARY: 7/7 passed, 0 failed`; 0 page errors, 0 HTTP 5xx |
+| Visual inspection `03b-room-reply.png` | **PASS** | Fresh screenshot (`/tmp/anybot-m4-reverify-screenshots/03b-room-reply.png`): `@"Backend Engineer" please check` is in its own purple user bubble labelled `You`; `BE_ROOM_REPLY` is in a separate assistant bubble attributed to `Backend Engineer` (`gpt-4o-mock`); no text merging, no duplicate user bubble. Mobile `06-mobile-room.png` shows the same separation. |
+| Flutter `qa_m4_live_api_test.dart` (live backend) | **PASS** | `00:00 +6: All tests passed!` (6/6) |
+| Backend log audit | **PASS** | 610 log lines: 0 tracebacks, 0 unhandled exceptions, 0 backend/nginx HTTP 5xx responses, 0 occurrences of `sk-test-m4-key`. The only two `500` lines are outbound mock-LLM responses deliberately injected by `test_07` (`error_status: 500`) to exercise `partial_error`. |
+| Cleanup | **PASS** | `docker compose -p anybot-qa-m4 ... down -v --remove-orphans`; `/tmp/anybot-qa-m4.env` removed; 0 `anybot-qa-m4` containers, volumes (incl. `anybot_qa_m4_workspaces`), or networks remain |
+
+**QA test change:** added `test_10_room_message_start_user_message_id_is_persisted_user_message` to `qa/api/test_m4_live.py` (explicit `BUG-M4-02` regression). No application source files were modified.
+
+**Remaining non-blocking observations:** `OBS-M4-02`, `OBS-M4-03`, `OBS-M4-04`, `OBS-M4-05` (unchanged, non-blocking).
 
 ---
 
@@ -57,9 +87,9 @@ Fix both S2 bugs on `main` and request a targeted QA re-verification pass to tur
 | **AC-13.6** | Group rooms CRUD, participants add/remove (`>= 2`), dedup/max 10, tenant isolation, legacy `/conversations` isolation, `DELETE /bots/{id}` coordinator fallback | **PASS** | `test_05`, `qa_m4_live_api_test.dart` `04`, `06` (downgrade blocked by `BUG-M4-01`) |
 | **AC-13.7** | `@BotName` parser (multi-word/quoted, case-insensitive, ignores code/inline/email/prefix), `round_robin` & `coordinator` default routing | **PASS** | `test_06`, `qa_m4_live_api_test.dart` `05`, `03a-mention-autocomplete.png` |
 | **AC-13.8** | Turn cap (default 5, hard max 10, 422 out of range), follow-up ping-pong cap, Stop halts active + queued turns & clears for next run, `409` concurrent guard | **PASS** | `test_06`, `test_07`, Playwright `04` |
-| **AC-13.9** | Attributed SSE (`sender_bot_id`, `sender_bot_name`, `bot_id`, `bot_name`), persistence, re-attach (`/stream?after_seq=...`), `partial_error` status | **FAIL** | Persistence/re-attach/`partial_error` pass (`test_06`, `test_07`), **but `BUG-M4-02` collides `message_id == user_message_id` on `message_start`** |
+| **AC-13.9** | Attributed SSE (`sender_bot_id`, `sender_bot_name`, `bot_id`, `bot_name`), persistence, re-attach (`/stream?after_seq=...`), `partial_error` status | **PASS** | Persistence/re-attach/`partial_error` pass (`test_06`, `test_07`); re-verification `test_10`: `message_start.user_message_id` (`a5154b9d-…`) != `message_id` (`d5727104-…`) and equals the persisted user message id (`BUG-M4-02` fixed) |
 | **AC-13.10** | Room files/vision, room bot delegating outside participants, bot-attributed tool/approval cards in rooms | **PASS** | `test_08` |
-| **AC-13.11** | PWA parity: bot collaboration settings, rooms, `@` autocomplete, delegation cards, Stop, settings drawer, mobile 375×812 | **FAIL** | Hit visually by **`BUG-M4-02`** (`03b-room-reply.png`); all other UI checks pass; minor mobile/empty-stop polish in `OBS-M4-02`/`OBS-M4-03` |
+| **AC-13.11** | PWA parity: bot collaboration settings, rooms, `@` autocomplete, delegation cards, Stop, settings drawer, mobile 375×812 | **PASS** | Re-verification Playwright 7/7; fresh `03b-room-reply.png` shows the user message in its own purple bubble and `BE_ROOM_REPLY` in a separate `Backend Engineer` assistant bubble, no merging or duplicate (`BUG-M4-02` fixed); minor mobile/empty-stop polish in `OBS-M4-02`/`OBS-M4-03` |
 | **AC-13.12** | Flutter parity (Android + Windows layout): repos, models, SSE, widgets, live API, signed release APK | **PASS** | `flutter analyze` 0 issues, 78/78 unit/widget, 6/6 live M4 Dart, signed 64.8 MB APK verified *(Windows MSIX/ZIP builds in GH Actions `windows-latest`)* |
 | **AC-13.13** | M1–M3 regression gate | **PASS** | 112/112 pytest, 76/76 Vitest, 78/78 Flutter tests, 10/10 `qa_m3_live_api_test.dart` |
 
@@ -67,7 +97,7 @@ Fix both S2 bugs on `main` and request a targeted QA re-verification pass to tur
 
 ## Bug Reports
 
-### `BUG-M4-01` — Alembic `0004_m4_multibot.py` downgrade fails on PostgreSQL 16
+### `BUG-M4-01` — Alembic `0004_m4_multibot.py` downgrade fails on PostgreSQL 16 — **FIXED & VERIFIED** (`fbcb181`)
 - **Severity:** **S2** (rollback migration broken on production database engine)
 - **Owner:** **Backend Engineer**
 - **File:Line:** `backend/alembic/versions/0004_m4_multibot.py:308-309`
@@ -83,7 +113,7 @@ Fix both S2 bugs on `main` and request a targeted QA re-verification pass to tur
 - **Root Cause:** SQLAlchemy naming convention automatically prefixes `ck_%(table_name)s_` when `type_="check"`. Lines 308–309 (`if is_pg:` branch) pass the already-prefixed names `"ck_conversations_valid_max_bot_turns"` and `"ck_conversations_valid_routing_mode"`, whereas the SQLite `else:` branch correctly passes `"valid_max_bot_turns"` and `"valid_routing_mode"`.
 - **Suggested Fix:** Change lines 308–309 to pass `"valid_max_bot_turns"` and `"valid_routing_mode"` (matching `upgrade()` and the SQLite branch), then verify `upgrade head -> downgrade 0003 -> upgrade head` on PostgreSQL 16.
 
-### `BUG-M4-02` — Room SSE `message_start` emits `user_message_id == message_id`, corrupting live PWA room messages
+### `BUG-M4-02` — Room SSE `message_start` emits `user_message_id == message_id`, corrupting live PWA room messages — **FIXED & VERIFIED** (`fbcb181`)
 - **Severity:** **S2** (every live multi-bot room reply in PWA merges into the user's bubble and duplicates the user message until manual reload)
 - **Owner:** **Backend Engineer**
 - **File:Line:** `backend/app/services/rooms.py:976` (and confirm `ActiveRoomRun` carries `user_message_id=user_msg.id` from line 1138)
@@ -106,7 +136,7 @@ Fix both S2 bugs on `main` and request a targeted QA re-verification pass to tur
 
 ## Non-Blocking Observations
 
-- **`OBS-M4-01` (Backend formatting):** `ruff format --check .` reports 8 unformatted files (`0004_m4_multibot.py`, `app/api/v1/rooms.py`, `app/services/bots.py`, `app/services/chat.py`, `app/services/delegation.py`, `app/services/rooms.py`, `tests/test_m4_delegation.py`, `tests/test_m4_rooms.py`). Run `ruff format` during the fix PR.
+- **`OBS-M4-01` (Backend formatting) — FIXED & VERIFIED:** `ruff format --check .` now reports `90 files already formatted`. Original finding: `ruff format --check .` reports 8 unformatted files (`0004_m4_multibot.py`, `app/api/v1/rooms.py`, `app/services/bots.py`, `app/services/chat.py`, `app/services/delegation.py`, `app/services/rooms.py`, `tests/test_m4_delegation.py`, `tests/test_m4_rooms.py`). Run `ruff format` during the fix PR.
 - **`OBS-M4-02` (PWA mobile UX):** On `375×812` mobile viewport (`06-mobile-room.png`), the room composer placeholder `"Message E2E Squad Room… (type @ to mention a bot)"` wraps onto two lines and the bottom line is clipped vertically inside the single-row `textarea`. Consider shortening the mobile placeholder or setting `text-overflow: ellipsis` / `whitespace-nowrap`.
 - **`OBS-M4-03` (PWA empty stopped bubble):** In `05-room-settings.png` and `06-mobile-room.png`, when a bot turn is stopped before emitting any tokens, the amber `Stopped` badge displays nicely in the header, but the message bubble body is an empty bordered pill. Rendering subtle italic text (e.g., `Generation stopped.`) improves polish.
 - **`OBS-M4-04` (PWA bundle size warning):** Vite reports `dist/assets/index-DMXcX-P2.js` is `882.10 kB` (> 500 kB chunk warning). Consider route-level code splitting in a future milestone.
