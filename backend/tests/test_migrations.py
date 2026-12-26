@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, inspect
 
 from alembic import command
 
-EXPECTED_TABLES = {
+EXPECTED_M1_TABLES = {
     "users",
     "refresh_tokens",
     "app_settings",
@@ -19,6 +19,14 @@ EXPECTED_TABLES = {
     "messages",
     "files",
 }
+EXPECTED_M2_TABLES = {
+    "memories",
+    "tool_approvals",
+    "routines",
+    "routine_runs",
+    "mcp_servers",
+}
+EXPECTED_TABLES = EXPECTED_M1_TABLES | EXPECTED_M2_TABLES
 
 
 def _alembic_config(db_url: str) -> Config:
@@ -53,6 +61,12 @@ def test_alembic_upgrade_and_downgrade_sqlite(tmp_path: Path, monkeypatch):
     assert rows["allow_registration"] == "false"
     assert rows["allow_user_local_providers"] == "false"
     assert int(rows["max_upload_bytes"]) == 26214400
+    assert json.loads(rows["web_search_backend"]) == "searxng"
+    assert float(rows["sandbox_cpu_limit"]) == 1.0
+    assert int(rows["sandbox_memory_mb"]) == 512
+    assert int(rows["sandbox_timeout_seconds"]) == 60
+    assert int(rows["memory_injection_budget"]) == 4000
+    assert int(rows["approval_timeout_seconds"]) == 300
 
     # Verify partial unique index exists on bots.
     bot_indexes = {idx["name"] for idx in inspector.get_indexes("bots")}
@@ -79,6 +93,11 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
 
     assert "CREATE EXTENSION IF NOT EXISTS citext" in sql
     assert "CREATE EXTENSION IF NOT EXISTS pgcrypto" in sql
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in sql
+    assert (
+        "TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED" in sql
+    )
+    assert "USING gin (content_tsv)" in sql
     for table in EXPECTED_TABLES:
         assert f"CREATE TABLE {table}" in sql
     assert "CITEXT" in sql
@@ -115,6 +134,15 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
         "ck_messages_valid_status",
         "ck_files_valid_kind",
         "ck_files_valid_source",
+        "ck_memories_valid_scope",
+        "ck_memories_valid_source",
+        "ck_memories_scope_bot_consistency",
+        "ck_tool_approvals_valid_status",
+        "ck_routines_valid_schedule_type",
+        "ck_routines_valid_delivery",
+        "ck_routine_runs_valid_trigger",
+        "ck_routine_runs_valid_status",
+        "ck_mcp_servers_valid_transport",
     ):
         assert expected_ck in sql
 
@@ -125,6 +153,9 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
     from app.db.models import Bot
 
     bot_ddl = str(CreateTable(Bot.__table__).compile(dialect=postgresql.dialect()))
+    assert (
+        "fk_memories_bot_id_bots FOREIGN KEY(bot_id) REFERENCES bots (id) ON DELETE CASCADE" in sql
+    )
     assert '"memory": false' in bot_ddl
     assert '"NULL' not in bot_ddl
     for default_literal in re.findall(r"DEFAULT '([^']*)'", bot_ddl):

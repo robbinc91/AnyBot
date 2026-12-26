@@ -128,12 +128,24 @@ class AdminResetPasswordRequest(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
 
 
+WebSearchBackend = Literal["searxng", "brave", "tavily", "serper"]
+
+
 class AdminSettingsOut(BaseModel):
     allow_registration: bool = False
     max_upload_bytes: int = 26214400
     allow_user_local_providers: bool = False
     default_provider_id: uuid.UUID | None = None
     default_model_id: str | None = None
+    web_search_backend: WebSearchBackend = "searxng"
+    web_search_base_url: str = ""
+    web_search_api_key_hint: str | None = None
+    web_search_api_key_configured: bool = False
+    sandbox_cpu_limit: float = 1.0
+    sandbox_memory_mb: int = 512
+    sandbox_timeout_seconds: int = 60
+    memory_injection_budget: int = 4000
+    approval_timeout_seconds: int = 300
 
 
 class AdminSettingsUpdateRequest(BaseModel):
@@ -142,6 +154,14 @@ class AdminSettingsUpdateRequest(BaseModel):
     allow_user_local_providers: bool | None = None
     default_provider_id: uuid.UUID | None = None
     default_model_id: str | None = None
+    web_search_backend: WebSearchBackend | None = None
+    web_search_base_url: str | None = Field(default=None, max_length=2048)
+    web_search_api_key: str | None = Field(default=None, max_length=512)
+    sandbox_cpu_limit: float | None = Field(default=None, ge=0.25, le=16.0)
+    sandbox_memory_mb: int | None = Field(default=None, ge=64, le=16384)
+    sandbox_timeout_seconds: int | None = Field(default=None, ge=5, le=600)
+    memory_injection_budget: int | None = Field(default=None, ge=0, le=64000)
+    approval_timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
 
 
 class AdminHealthOut(BaseModel):

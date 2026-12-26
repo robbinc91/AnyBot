@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for all Milestone 1 tables (architecture §4.1)."""
+"""SQLAlchemy 2.0 ORM models for Milestone 1 & 2 tables (architecture §4.1–§4.2)."""
 
 import uuid
 from datetime import datetime
@@ -12,6 +12,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     Text,
     UniqueConstraint,
@@ -22,7 +23,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base, CIText, JSONType, TimestampMixin, utcnow
+from app.db.base import Base, CIText, JSONType, TimestampMixin, TSVectorType, VectorType, utcnow
 
 DEFAULT_ENABLED_TOOLS: dict[str, Any] = {
     "memory": False,
@@ -38,6 +39,14 @@ MESSAGE_STATUSES = ("pending", "streaming", "complete", "stopped", "error", "awa
 EXECUTION_POLICIES = ("safe_reads_auto", "approve_every", "auto_all")
 FILE_KINDS = ("image", "document", "generated")
 FILE_SOURCES = ("upload", "tool")
+MEMORY_SCOPES = ("global", "bot")
+MEMORY_SOURCES = ("tool", "manual")
+APPROVAL_STATUSES = ("pending", "approved", "denied", "expired")
+ROUTINE_SCHEDULE_TYPES = ("cron", "interval", "once")
+ROUTINE_DELIVERIES = ("existing", "dedicated")
+ROUTINE_RUN_TRIGGERS = ("schedule", "manual")
+ROUTINE_RUN_STATUSES = ("running", "success", "failed", "skipped")
+MCP_TRANSPORTS = ("streamable-http", "sse", "stdio")
 
 
 def _default_enabled_tools() -> dict[str, Any]:
@@ -381,3 +390,269 @@ class FileRecord(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+
+class Memory(Base, TimestampMixin):
+    __tablename__ = "memories"
+    __table_args__ = (
+        CheckConstraint("scope IN ('global', 'bot')", name="valid_scope"),
+        CheckConstraint("source IN ('tool', 'manual')", name="valid_source"),
+        CheckConstraint(
+            "(scope = 'global' AND bot_id IS NULL) OR (scope = 'bot' AND bot_id IS NOT NULL)",
+            name="scope_bot_consistency",
+        ),
+        Index("ix_memories_user_id", "user_id"),
+        Index("ix_memories_user_bot", "user_id", "bot_id"),
+        Index("ix_memories_user_updated_at", "user_id", "updated_at"),
+        Index("ix_memories_content_tsv", "content_tsv", postgresql_using="gin"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # NULL = user-global scope; non-NULL = bot-specific scope (AC-7.1).
+    bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    scope: Mapped[str] = mapped_column(
+        Text, nullable=False, default="global", server_default=text("'global'")
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    tags: Mapped[list[str]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    embedding: Mapped[list[float] | None] = mapped_column(VectorType(), nullable=True)
+    content_tsv: Mapped[str | None] = mapped_column(TSVectorType(), nullable=True)
+    source: Mapped[str] = mapped_column(
+        Text, nullable=False, default="manual", server_default=text("'manual'")
+    )
+    source_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class ToolApproval(Base):
+    __tablename__ = "tool_approvals"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'denied', 'expired')",
+            name="valid_status",
+        ),
+        Index("ix_tool_approvals_user_id", "user_id"),
+        Index("ix_tool_approvals_user_status", "user_id", "status"),
+        Index("ix_tool_approvals_conversation_id", "conversation_id"),
+        Index("ix_tool_approvals_message_id", "message_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("messages.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    tool_call_id: Mapped[str] = mapped_column(Text, nullable=False)
+    tool_name: Mapped[str] = mapped_column(Text, nullable=False)
+    arguments: Mapped[dict[str, Any]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="pending", server_default=text("'pending'")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class Routine(Base, TimestampMixin):
+    __tablename__ = "routines"
+    __table_args__ = (
+        CheckConstraint(
+            "schedule_type IN ('cron', 'interval', 'once')",
+            name="valid_schedule_type",
+        ),
+        CheckConstraint(
+            "delivery IN ('existing', 'dedicated')",
+            name="valid_delivery",
+        ),
+        Index("ix_routines_user_id", "user_id"),
+        Index("ix_routines_user_updated_at", "user_id", "updated_at"),
+        Index("ix_routines_due", "is_paused", "next_run_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    schedule_type: Mapped[str] = mapped_column(Text, nullable=False)
+    cron_expr: Mapped[str | None] = mapped_column(Text, nullable=True)
+    interval_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    timezone: Mapped[str] = mapped_column(
+        Text, nullable=False, default="UTC", server_default=text("'UTC'")
+    )
+    target_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    delivery: Mapped[str] = mapped_column(
+        Text, nullable=False, default="dedicated", server_default=text("'dedicated'")
+    )
+    is_paused: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RoutineRun(Base):
+    __tablename__ = "routine_runs"
+    __table_args__ = (
+        CheckConstraint("trigger IN ('schedule', 'manual')", name="valid_trigger"),
+        CheckConstraint(
+            "status IN ('running', 'success', 'failed', 'skipped')",
+            name="valid_status",
+        ),
+        Index("ix_routine_runs_routine_id", "routine_id"),
+        Index("ix_routine_runs_user_id", "user_id"),
+        Index("ix_routine_runs_routine_started_at", "routine_id", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    routine_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("routines.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    trigger: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class MCPServer(Base, TimestampMixin):
+    __tablename__ = "mcp_servers"
+    __table_args__ = (
+        CheckConstraint(
+            "transport IN ('streamable-http', 'sse', 'stdio')",
+            name="valid_transport",
+        ),
+        Index("ix_mcp_servers_owner_user_id", "owner_user_id"),
+        Index("ix_mcp_servers_owner_updated_at", "owner_user_id", "updated_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    # NULL = Admin shared server; otherwise personal user-owned MCP server.
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    transport: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    command: Mapped[str | None] = mapped_column(Text, nullable=True)
+    args: Mapped[list[str]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    secrets_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    secrets_nonce: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    cached_tools: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    tools_cached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -45,6 +45,25 @@ def _format_ollama_message(msg: ChatMessage) -> dict[str, Any]:
     payload: dict[str, Any] = {"role": msg.role, "content": text_content}
     if images:
         payload["images"] = images
+    if msg.role == "assistant" and msg.tool_calls:
+        formatted_calls: list[dict[str, Any]] = []
+        for tc in msg.tool_calls:
+            if tc.get("type") == "function" and isinstance(tc.get("function"), dict):
+                fn = tc["function"]
+                tc_name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments", {})
+            else:
+                tc_name = str(tc.get("name") or "")
+                raw_args = tc.get("arguments", {})
+            if isinstance(raw_args, str):
+                try:
+                    args_dict = json.loads(raw_args) if raw_args.strip() else {}
+                except ValueError:
+                    args_dict = {}
+            else:
+                args_dict = raw_args if isinstance(raw_args, dict) else {}
+            formatted_calls.append({"function": {"name": tc_name, "arguments": args_dict}})
+        payload["tool_calls"] = formatted_calls
     return payload
 
 

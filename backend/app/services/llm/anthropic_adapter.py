@@ -49,18 +49,21 @@ def _convert_messages(messages: list[ChatMessage]) -> tuple[str | None, list[dic
                 if isinstance(msg.content, str)
                 else "".join(p.text or p.content or "" for p in msg.content)
             )
-            converted.append(
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": msg.tool_call_id or "",
-                            "content": text_val,
-                        }
-                    ],
-                }
-            )
+            block = {
+                "type": "tool_result",
+                "tool_use_id": msg.tool_call_id or "",
+                "content": text_val,
+            }
+            if (
+                converted
+                and converted[-1]["role"] == "user"
+                and isinstance(converted[-1]["content"], list)
+                and converted[-1]["content"]
+                and all(b.get("type") == "tool_result" for b in converted[-1]["content"])
+            ):
+                converted[-1]["content"].append(block)
+            else:
+                converted.append({"role": "user", "content": [block]})
             continue
 
         blocks: list[dict[str, Any]] = []
@@ -94,17 +97,23 @@ def _convert_messages(messages: list[ChatMessage]) -> tuple[str | None, list[dic
 
         if msg.role == "assistant" and msg.tool_calls:
             for tc in msg.tool_calls:
-                args = tc.get("arguments", {})
+                if tc.get("type") == "function" and isinstance(tc.get("function"), dict):
+                    fn = tc["function"]
+                    tc_name = str(fn.get("name") or "")
+                    args = fn.get("arguments", {})
+                else:
+                    tc_name = str(tc.get("name") or "")
+                    args = tc.get("arguments", {})
                 if isinstance(args, str):
                     try:
-                        args = json.loads(args)
+                        args = json.loads(args) if args.strip() else {}
                     except ValueError:
                         args = {}
                 blocks.append(
                     {
                         "type": "tool_use",
-                        "id": tc.get("id", ""),
-                        "name": tc.get("name", ""),
+                        "id": str(tc.get("id") or ""),
+                        "name": tc_name,
                         "input": args if isinstance(args, dict) else {},
                     }
                 )
@@ -114,6 +123,22 @@ def _convert_messages(messages: list[ChatMessage]) -> tuple[str | None, list[dic
 
     system_text = "\n\n".join(p for p in system_parts if p) or None
     return system_text, converted
+
+
+def _convert_tool_choice(tool_choice: str | dict[str, Any]) -> dict[str, Any] | None:
+    if isinstance(tool_choice, str):
+        if tool_choice == "auto":
+            return {"type": "auto"}
+        if tool_choice == "required":
+            return {"type": "any"}
+        return None
+    if isinstance(tool_choice, dict):
+        if tool_choice.get("type") == "function" and isinstance(tool_choice.get("function"), dict):
+            name = tool_choice["function"].get("name")
+            if isinstance(name, str) and name:
+                return {"type": "tool", "name": name}
+        return tool_choice
+    return None
 
 
 def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -286,6 +311,10 @@ class AnthropicAdapter:
             body["temperature"] = req.temperature
         if req.tools:
             body["tools"] = _convert_tools(req.tools)
+            if req.tool_choice is not None:
+                converted_choice = _convert_tool_choice(req.tool_choice)
+                if converted_choice is not None:
+                    body["tool_choice"] = converted_choice
 
         url = f"{base}/v1/messages"
         current_event = ""

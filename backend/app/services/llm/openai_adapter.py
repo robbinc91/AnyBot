@@ -55,11 +55,36 @@ def _format_openai_message(msg: ChatMessage) -> dict[str, Any]:
         payload = {"role": msg.role, "content": parts}
 
     if msg.role == "assistant" and msg.tool_calls:
-        payload["tool_calls"] = msg.tool_calls
+        normalized_calls: list[dict[str, Any]] = []
+        for idx, tc in enumerate(msg.tool_calls):
+            if tc.get("type") == "function" and isinstance(tc.get("function"), dict):
+                fn = tc["function"]
+                raw_args = fn.get("arguments", "{}")
+                args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {})
+                normalized_calls.append(
+                    {
+                        "id": str(tc.get("id") or f"call_{idx}"),
+                        "type": "function",
+                        "function": {"name": str(fn.get("name") or ""), "arguments": args_str},
+                    }
+                )
+            else:
+                raw_args = tc.get("arguments", {})
+                args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {})
+                normalized_calls.append(
+                    {
+                        "id": str(tc.get("id") or f"call_{idx}"),
+                        "type": "function",
+                        "function": {"name": str(tc.get("name") or ""), "arguments": args_str},
+                    }
+                )
+        payload["tool_calls"] = normalized_calls
     return payload
 
 
 def _parse_json_object(raw: str) -> dict[str, Any] | str:
+    if not raw or not raw.strip():
+        return {}
     try:
         parsed = json.loads(raw)
         return parsed if isinstance(parsed, dict) else raw
