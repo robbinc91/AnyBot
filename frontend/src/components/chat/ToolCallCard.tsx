@@ -17,6 +17,7 @@ import type { ToolCallItem, ToolCallStatus } from '../../types/api'
 import { approvalsApi, downloadAuthenticatedFile } from '../../api/endpoints'
 import { ApiError } from '../../api/client'
 import { formatDateTime, formatDuration, safeJsonStringify } from '../../lib/format'
+import type { BotAccent } from '../../lib/rooms'
 import { Badge, type BadgeTone } from '../ui/Badge'
 import { Button } from '../ui/Button'
 
@@ -33,6 +34,8 @@ const statusMeta: Record<ToolCallStatus, { label: string; tone: BadgeTone; icon:
 
 export interface ToolCallCardProps {
   toolCall: ToolCallItem
+  botName?: string | null
+  botAccent?: BotAccent
   defaultExpanded?: boolean
   onApprovalDecision?: (toolCallId: string, approvalId: string, decision: 'approved' | 'denied' | 'expired') => void
 }
@@ -43,6 +46,8 @@ function isPendingStatus(status: ToolCallStatus): boolean {
 
 export function ToolCallCard({
   toolCall,
+  botName,
+  botAccent,
   defaultExpanded = false,
   onApprovalDecision,
 }: ToolCallCardProps) {
@@ -147,6 +152,17 @@ export function ToolCallCard({
           <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
         )}
         <Wrench className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+        {(botName || toolCall.bot_name) && (
+          <span
+            data-testid={`tool-call-bot-${toolCall.id}`}
+            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${
+              botAccent?.badge ??
+              'bg-slate-100 text-slate-700 ring-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700'
+            }`}
+          >
+            {botName || toolCall.bot_name}
+          </span>
+        )}
         <span className="truncate font-mono font-semibold text-slate-800 dark:text-slate-100">
           {toolCall.name}
         </span>

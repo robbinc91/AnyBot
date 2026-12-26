@@ -11,6 +11,7 @@ import type {
   Conversation,
   ConversationCreateInput,
   ConversationUpdateInput,
+  DelegationRecord,
   FileRecord,
   ApprovalDecisionResponse,
   LLMProvider,
@@ -31,7 +32,11 @@ import type {
   Routine,
   RoutineCreateInput,
   RoutineRun,
+  Room,
+  RoomCreateInput,
+  RoomUpdateInput,
   RoutineUpdateInput,
+  StopGenerationResponse,
   SystemHealth,
   ToolApproval,
   User,
@@ -396,4 +401,83 @@ export const mcpApi = {
     }),
   listTools: (serverId: string) =>
     apiFetch<McpTool[]>(`/api/v1/mcp/servers/${encodeURIComponent(serverId)}/tools`),
+}
+
+// ---- Delegations (M4) ----
+export const delegationsApi = {
+  listByConversation: (conversationId: string) =>
+    apiFetch<DelegationRecord[]>(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/delegations`,
+    ),
+}
+
+// ---- Group Rooms (M4) ----
+export const roomsApi = {
+  list: () => apiFetch<Room[]>('/api/v1/rooms'),
+  get: (roomId: string) => apiFetch<Room>(`/api/v1/rooms/${encodeURIComponent(roomId)}`),
+  create: (body: RoomCreateInput) =>
+    apiFetch<Room>('/api/v1/rooms', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  update: (roomId: string, body: RoomUpdateInput) =>
+    apiFetch<Room>(`/api/v1/rooms/${encodeURIComponent(roomId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  delete: (roomId: string) =>
+    apiFetch<void>(`/api/v1/rooms/${encodeURIComponent(roomId)}`, {
+      method: 'DELETE',
+    }),
+  addParticipant: (roomId: string, botId: string) =>
+    apiFetch<Room>(`/api/v1/rooms/${encodeURIComponent(roomId)}/participants`, {
+      method: 'POST',
+      body: JSON.stringify({ bot_id: botId }),
+    }),
+  removeParticipant: (roomId: string, botId: string) =>
+    apiFetch<Room>(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(botId)}`,
+      { method: 'DELETE' },
+    ),
+  listMessages: (roomId: string, params?: { after_seq?: number; limit?: number }) => {
+    const search = new URLSearchParams()
+    if (typeof params?.after_seq === 'number') search.set('after_seq', String(params.after_seq))
+    if (typeof params?.limit === 'number') search.set('limit', String(params.limit))
+    const qs = search.toString()
+    return apiFetch<Message[]>(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/messages${qs ? `?${qs}` : ''}`,
+    )
+  },
+  sendMessageStream: (
+    roomId: string,
+    body: { content: string; file_ids?: string[] },
+    onEvent: (event: SseEvent) => void,
+    signal?: AbortSignal,
+  ) =>
+    consumeSse(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      },
+      onEvent,
+    ),
+  reattachStream: (
+    roomId: string,
+    afterSeq: number | undefined,
+    onEvent: (event: SseEvent) => void,
+    signal?: AbortSignal,
+  ) => {
+    const qs = typeof afterSeq === 'number' ? `?after_seq=${encodeURIComponent(String(afterSeq))}` : ''
+    return consumeSse(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/stream${qs}`,
+      { method: 'GET', signal },
+      onEvent,
+    )
+  },
+  stop: (roomId: string) =>
+    apiFetch<StopGenerationResponse>(`/api/v1/rooms/${encodeURIComponent(roomId)}/stop`, {
+      method: 'POST',
+    }),
 }

@@ -34,6 +34,8 @@ interface BotFormState {
   memory: boolean
   shell: boolean
   web_search: boolean
+  delegation: boolean
+  delegation_allowed_bot_ids: string[]
   mcp_server_ids: string[]
 }
 
@@ -49,6 +51,8 @@ const emptyForm: BotFormState = {
   memory: false,
   shell: false,
   web_search: false,
+  delegation: false,
+  delegation_allowed_bot_ids: [],
   mcp_server_ids: [],
 }
 
@@ -113,6 +117,10 @@ export function BotsPage() {
       memory: Boolean(bot.enabled_tools?.memory),
       shell: Boolean(bot.enabled_tools?.shell),
       web_search: Boolean(bot.enabled_tools?.web_search),
+      delegation: Boolean(bot.enabled_tools?.delegation),
+      delegation_allowed_bot_ids: Array.isArray(bot.enabled_tools?.delegation_allowed_bot_ids)
+        ? bot.enabled_tools.delegation_allowed_bot_ids.filter((id) => id !== bot.id)
+        : [],
       mcp_server_ids: Array.isArray(bot.enabled_tools?.mcp_server_ids)
         ? [...bot.enabled_tools.mcp_server_ids]
         : [],
@@ -192,6 +200,10 @@ export function BotsPage() {
         memory: form.memory,
         shell: form.shell,
         web_search: form.web_search,
+        delegation: form.delegation,
+        delegation_allowed_bot_ids: editingBot
+          ? form.delegation_allowed_bot_ids.filter((id) => id !== editingBot.id)
+          : form.delegation_allowed_bot_ids,
         mcp_server_ids: form.mcp_server_ids,
       },
     })
@@ -263,6 +275,7 @@ export function BotsPage() {
                       {bot.enabled_tools?.memory && <Badge tone="emerald">Memory</Badge>}
                       {bot.enabled_tools?.shell && <Badge tone="amber">Shell</Badge>}
                       {bot.enabled_tools?.web_search && <Badge tone="indigo">Web Search</Badge>}
+                      {bot.enabled_tools?.delegation && <Badge tone="indigo">Collaboration</Badge>}
                       {(bot.enabled_tools?.mcp_server_ids?.length ?? 0) > 0 && (
                         <Badge tone="sky">
                           MCP ({bot.enabled_tools.mcp_server_ids.length})
@@ -494,6 +507,92 @@ export function BotsPage() {
               </span>
             </div>
           )}
+
+          <fieldset className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+              Bot-to-Bot Collaboration
+            </legend>
+            <label className="mt-1 flex cursor-pointer items-start gap-2 text-xs text-slate-700 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={form.delegation}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, delegation: e.target.checked }))
+                }
+                className="mt-0.5 rounded accent-indigo-600"
+              />
+              <span>
+                <span className="font-medium">Enable bot-to-bot delegation</span>
+                <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                  Exposes <code className="font-mono">delegate_to_bot</code> and{' '}
+                  <code className="font-mono">list_collaborator_bots</code> for collaborating with
+                  your other bots.
+                </span>
+              </span>
+            </label>
+
+            {form.delegation && (
+              <div className="mt-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    Allowed target bots (optional)
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    {form.delegation_allowed_bot_ids.length === 0
+                      ? 'All other own bots allowed'
+                      : `${form.delegation_allowed_bot_ids.length} selected`}
+                  </span>
+                </div>
+                <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  Leave empty to allow delegating to any of your other bots, or select specific
+                  bots to restrict delegation.
+                </p>
+                {bots.filter((b) => b.id !== editingBot?.id).length === 0 ? (
+                  <p className="text-[11px] italic text-slate-400">
+                    No other bots available yet.
+                  </p>
+                ) : (
+                  <div className="grid max-h-36 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                    {bots
+                      .filter((b) => b.id !== editingBot?.id)
+                      .map((otherBot) => {
+                        const checked = form.delegation_allowed_bot_ids.includes(otherBot.id)
+                        return (
+                          <label
+                            key={otherBot.id}
+                            className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800/60"
+                          >
+                            <input
+                              type="checkbox"
+                              aria-label={otherBot.name}
+                              checked={checked}
+                              onChange={(e) => {
+                                setForm((f) => ({
+                                  ...f,
+                                  delegation_allowed_bot_ids: e.target.checked
+                                    ? [...f.delegation_allowed_bot_ids, otherBot.id]
+                                    : f.delegation_allowed_bot_ids.filter(
+                                        (id) => id !== otherBot.id,
+                                      ),
+                                }))
+                              }}
+                              className="rounded accent-indigo-600"
+                            />
+                            <BotAvatar
+                              icon={otherBot.avatar_icon}
+                              name={otherBot.name}
+                              className="h-5 w-5 rounded-md bg-slate-100 text-[10px] dark:bg-slate-800"
+                              iconClassName="h-3 w-3"
+                            />
+                            <span className="truncate">{otherBot.name}</span>
+                          </label>
+                        )
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+          </fieldset>
 
           <fieldset className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
             <div className="flex items-center justify-between px-1">

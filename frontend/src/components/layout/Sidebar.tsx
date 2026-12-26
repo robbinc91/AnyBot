@@ -17,9 +17,11 @@ import {
   Shield,
   Trash2,
   User as UserIcon,
+  Users,
   X,
 } from 'lucide-react'
-import { authApi, botsApi, conversationsApi } from '../../api/endpoints'
+import { authApi, botsApi, conversationsApi, roomsApi } from '../../api/endpoints'
+import { RoomModal } from '../rooms/RoomModal'
 import { useAuthStore } from '../../stores/authStore'
 import { useUiStore } from '../../stores/uiStore'
 import { formatRelativeTime } from '../../lib/format'
@@ -28,7 +30,7 @@ import { botOptionLabel } from '../../lib/botAvatar'
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const navigate = useNavigate()
-  const { conversationId } = useParams<{ conversationId?: string }>()
+  const { conversationId, roomId } = useParams<{ conversationId?: string; roomId?: string }>()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const clearSession = useAuthStore((s) => s.clearSession)
@@ -43,6 +45,14 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   )
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
+  const [createRoomOpen, setCreateRoomOpen] = useState(false)
+
+  const { data: roomsData } = useQuery({
+    queryKey: ['rooms'],
+    queryFn: roomsApi.list,
+    retry: false,
+  })
+  const rooms = Array.isArray(roomsData) ? roomsData : []
 
   const { data: bots = [] } = useQuery({
     queryKey: ['bots'],
@@ -370,8 +380,62 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         )}
       </nav>
 
+      {/* Group Rooms section */}
+      <div className="border-t border-slate-200 px-2 pt-2 pb-1.5 dark:border-slate-800">
+        <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <span>Rooms</span>
+          <button
+            type="button"
+            onClick={() => setCreateRoomOpen(true)}
+            aria-label="New group room"
+            title="New group room"
+            className="rounded p-0.5 text-slate-500 transition-colors hover:bg-slate-200 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-indigo-400"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        {rooms.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => setCreateRoomOpen(true)}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-200"
+          >
+            <Users className="h-3.5 w-3.5 opacity-70" />
+            <span>Create a group room…</span>
+          </button>
+        ) : (
+          <ul className="max-h-32 space-y-0.5 overflow-y-auto">
+            {rooms.map((room) => (
+              <li key={room.id}>
+                <NavLink
+                  to={`/rooms/${room.id}`}
+                  onClick={onNavigate}
+                  className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                    roomId === room.id
+                      ? 'bg-indigo-50 font-medium text-indigo-900 dark:bg-indigo-950/70 dark:text-indigo-100'
+                      : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Users className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                    <span className="truncate">{room.title}</span>
+                  </span>
+                  <span className="shrink-0 text-[10px] text-slate-400">
+                    {room.participants.length}
+                  </span>
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
       {/* Primary navigation */}
       <div className="space-y-0.5 border-t border-slate-200 p-2 dark:border-slate-800">
+        <NavLink to="/rooms" onClick={onNavigate} className={navLinkClass}>
+          <Users className="h-4 w-4" />
+          Rooms
+        </NavLink>
         <NavLink to="/bots" onClick={onNavigate} className={navLinkClass}>
           <BotIcon className="h-4 w-4" />
           Bots
@@ -403,6 +467,15 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           Profile
         </NavLink>
       </div>
+
+      <RoomModal
+        open={createRoomOpen}
+        onClose={() => setCreateRoomOpen(false)}
+        onSaved={(room) => {
+          navigate(`/rooms/${room.id}`)
+          onNavigate?.()
+        }}
+      />
 
       {/* User footer */}
       {user && (

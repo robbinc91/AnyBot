@@ -8,6 +8,7 @@ import { LoginPage } from './features/auth/LoginPage'
 import { RegisterPage } from './features/auth/RegisterPage'
 import { ChangePasswordPage } from './features/auth/ChangePasswordPage'
 import { ChatPage } from './features/chat/ChatPage'
+import { RoomsPage } from './features/rooms/RoomsPage'
 import { BotsPage } from './features/bots/BotsPage'
 import { MemoriesPage } from './features/memories/MemoriesPage'
 import { RoutinesPage } from './features/routines/RoutinesPage'
@@ -53,6 +54,8 @@ export default function App() {
           <Route path="/change-password" element={<ChangePasswordPage />} />
           <Route path="/" element={<ChatPage />} />
           <Route path="/c/:conversationId" element={<ChatPage />} />
+          <Route path="/rooms" element={<RoomsPage />} />
+          <Route path="/rooms/:roomId" element={<RoomsPage />} />
           <Route path="/bots" element={<BotsPage />} />
           <Route path="/memories" element={<MemoriesPage />} />
           <Route path="/routines" element={<RoutinesPage />} />
