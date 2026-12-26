@@ -10,9 +10,8 @@ from app.core.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas.providers import (
-    ModelListOut,
+    ModelInfoOut,
     ProviderCreateRequest,
-    ProviderListOut,
     ProviderOut,
     ProviderTestUnsavedRequest,
     ProviderUpdateRequest,
@@ -33,20 +32,15 @@ from app.services.providers import (
 router = APIRouter(prefix="/providers", tags=["providers"])
 
 
-@router.get("", response_model=ProviderListOut)
+@router.get("", response_model=list[ProviderOut])
 async def list_providers(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
-) -> ProviderListOut:
-    items, total = await list_visible_providers(db, user=current_user, limit=limit, offset=offset)
-    return ProviderListOut(
-        items=[to_provider_out(p) for p in items],
-        total=total,
-        limit=limit,
-        offset=offset,
-    )
+) -> list[ProviderOut]:
+    items, _total = await list_visible_providers(db, user=current_user, limit=limit, offset=offset)
+    return [to_provider_out(p) for p in items]
 
 
 @router.post("", response_model=ProviderOut, status_code=status.HTTP_201_CREATED)
@@ -131,17 +125,17 @@ async def test_provider_endpoint(
     )
 
 
-@router.get("/{provider_id}/models", response_model=ModelListOut)
+@router.get("/{provider_id}/models", response_model=list[ModelInfoOut])
 async def list_models_endpoint(
     provider_id: uuid.UUID,
     current_user: User = Depends(get_current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
-) -> ModelListOut:
-    models, cached = await list_provider_models(
+) -> list[ModelInfoOut]:
+    models, _cached = await list_provider_models(
         db,
         provider_id=provider_id,
         user=current_user,
         settings=settings,
     )
-    return ModelListOut(models=models, cached=cached)
+    return models

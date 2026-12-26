@@ -23,7 +23,6 @@ from app.schemas.auth import (
     AdminSettingsOut,
     AdminSettingsUpdateRequest,
     AdminUpdateUserRequest,
-    UserListOut,
     UserOut,
 )
 from app.services.settings import (
@@ -44,20 +43,17 @@ from app.services.users import (
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
-@router.get("/users", response_model=UserListOut)
+@router.get("/users", response_model=list[UserOut])
 async def list_users(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     _admin: User = Depends(require_admin),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
-) -> UserListOut:
-    total_res = await db.execute(select(func.count()).select_from(User))
-    total = int(total_res.scalar_one())
+) -> list[UserOut]:
     rows_res = await db.execute(
         select(User).order_by(User.created_at.asc()).limit(limit).offset(offset)
     )
-    items = [UserOut.model_validate(u) for u in rows_res.scalars().all()]
-    return UserListOut(items=items, total=total, limit=limit, offset=offset)
+    return [UserOut.model_validate(u) for u in rows_res.scalars().all()]
 
 
 @router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)

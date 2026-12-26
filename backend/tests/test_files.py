@@ -92,7 +92,7 @@ async def test_file_uploads_validation_extraction_and_download(
         meta = r.json()
         assert meta["kind"] == "image"
         assert meta["mime_type"] == mime
-        assert meta["storage_path"].startswith(f"{admin['user']['id']}/")
+        assert "storage_path" not in meta
 
         dl = await client.get(f"/api/v1/files/{meta['id']}/content", headers=hdr)
         assert dl.status_code == 200
@@ -212,6 +212,8 @@ async def test_file_uploads_validation_extraction_and_download(
     list_resp = await client.get("/api/v1/files", headers=hdr)
     assert list_resp.status_code == 200
     assert isinstance(list_resp.json(), list)
+    for item in list_resp.json():
+        assert "storage_path" not in item
     assert (await client.get("/api/v1/files", headers=alice_hdr)).json() == []
 
     # DELETE removes DB row and disk file.
@@ -305,6 +307,8 @@ async def test_attachments_vision_vs_non_vision_and_embedded_files(client):
     msgs = (await client.get(f"/api/v1/conversations/{conv['id']}/messages", headers=hdr)).json()
     assert len(msgs[0]["files"]) == 2
     assert {f["id"] for f in msgs[0]["files"]} == {img["id"], txt["id"]}
+    for f in msgs[0]["files"]:
+        assert "storage_path" not in f
     conv_files = (
         await client.get(f"/api/v1/files?conversation_id={conv['id']}", headers=hdr)
     ).json()

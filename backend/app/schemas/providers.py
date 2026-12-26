@@ -50,13 +50,6 @@ class ProviderOut(BaseModel):
     updated_at: datetime
 
 
-class ProviderListOut(BaseModel):
-    items: list[ProviderOut]
-    total: int
-    limit: int
-    offset: int
-
-
 class ModelInfoOut(BaseModel):
     id: str
     name: str
@@ -69,8 +62,3 @@ class TestConnectionOut(BaseModel):
     latency_ms: int | None = None
     error: str | None = None
     error_code: str | None = None
-
-
-class ModelListOut(BaseModel):
-    models: list[ModelInfoOut]
-    cached: bool = False

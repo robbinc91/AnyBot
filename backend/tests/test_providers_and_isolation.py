@@ -146,11 +146,17 @@ async def test_provider_crud_encryption_masking_and_test_endpoint(client, db_ses
         "supports_vision": True,
     }
 
-    # GET /models returns cached result.
+    # GET /models returns bare array (served from cache without extra HTTP call).
     models_resp = await client.get(f"/api/v1/providers/{prov_id}/models", headers=hdr)
     assert models_resp.status_code == 200
-    assert models_resp.json()["cached"] is True
-    assert len(models_resp.json()["models"]) == 2
+    models_payload = models_resp.json()
+    assert isinstance(models_payload, list)
+    assert len(models_payload) == 2
+    assert models_payload[0] == {
+        "id": "gpt-4o",
+        "name": "GPT-4o",
+        "supports_vision": True,
+    }
 
     # Test 401 unauthorized scrubs API key from error text.
     set_transport_override(_mock_openai_transport(expected_key=secret, status_code=401))
@@ -170,7 +176,8 @@ async def test_provider_crud_encryption_masking_and_test_endpoint(client, db_ses
     assert unsaved.status_code == 200
     assert unsaved.json()["ok"] is True
     list_all = await client.get("/api/v1/providers", headers=hdr)
-    assert list_all.json()["total"] == 5
+    assert isinstance(list_all.json(), list)
+    assert len(list_all.json()) == 5
 
     # PATCH with new api_key updates ciphertext and hint.
     new_secret = "sk-rotated-OPENAI9999"
@@ -251,7 +258,8 @@ async def test_provider_multi_user_isolation(client):
 
     # Alice sees only server-wide provider, never Bob's.
     alice_list = await client.get("/api/v1/providers", headers=alice_hdr)
-    assert [p["id"] for p in alice_list.json()["items"]] == [srv_id]
+    assert isinstance(alice_list.json(), list)
+    assert [p["id"] for p in alice_list.json()] == [srv_id]
 
     # Both Alice AND Admin receive 404 when attempting to access/mutate Bob's personal provider.
     for other_hdr in (alice_hdr, admin_hdr):
