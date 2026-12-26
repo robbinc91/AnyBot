@@ -13,6 +13,8 @@ anybot/
 ├── clients/            Milestone 3: Flutter Android / Windows clients (placeholder)
 ├── deploy/
 │   ├── nginx/          Entrypoint image: builds the PWA bundle and serves it, proxies /api/
+│   ├── sandbox/        M2 sandbox image (anybot-sandbox: Python 3.12, Node.js 22, UNIX tools)
+│   ├── workspaces-init/ One-shot helper that prepares the shared workspaces volume (M2)
 │   └── searxng/        Settings for the optional M2 search profile
 ├── docker-compose.yml
 ├── .env.example
@@ -29,6 +31,9 @@ cp .env.example .env
 # Edit .env: set POSTGRES_PASSWORD, JWT_SECRET and MASTER_ENCRYPTION_KEY (see below).
 docker compose up -d --build
 # or: make up
+
+# Milestone 2 shell/file tools: build the sandbox image (not started by Compose itself)
+make sandbox-build        # docker build -t anybot-sandbox:latest deploy/sandbox
 ```
 
 Open <http://localhost:8080> (or `HTTP_PORT`). Check the API:
@@ -65,6 +70,8 @@ Stop the stack (keeps volumes): `docker compose down`. **`docker compose down -v
 | `postgres` | `pgvector/pgvector:pg16` | internal | `pgdata` |
 | `redis` | `redis:7-alpine` | internal | — (ephemeral) |
 | `searxng` | `searxng/searxng` (`profiles: ["search"]`) | internal | config from `deploy/searxng/` |
+| `docker-proxy` | `tecnativa/docker-socket-proxy:v0.5.0` (pinned by digest) | none (internal network only) | `/var/run/docker.sock` read-only |
+| `workspaces-init` | `deploy/workspaces-init` (one-shot, exits 0) | none (`network_mode: none`) | `workspaces` → `/data/workspaces` |
 
 Only Nginx publishes a host port. Nginx serves the PWA with SPA fallback and proxies `/api/` to `backend:8000`. For SSE streaming it sets `proxy_buffering off`, `proxy_cache off`, `X-Accel-Buffering: no`, HTTP/1.1 and 3600 s read/send timeouts. `client_max_body_size` is `MAX_UPLOAD_BYTES` rounded up to MiB plus 3 MiB (28m by default).
 
@@ -94,6 +101,79 @@ See [`.env.example`](.env.example). Summary:
 | `SANDBOX_*` | — | M2 sandbox limits |
 
 `.env` is gitignored. Never commit real secrets.
+
+## Sandbox for shell/file tools (Milestone 2)
+
+Milestone 2 lets bots run shell commands and file operations in per-user sandbox containers.
+Requires **Docker Engine 26 or newer** (volume subpath mounts).
+
+```bash
+make sandbox-build        # builds anybot-sandbox:latest from deploy/sandbox/
+docker compose up -d --build
+```
+
+`anybot-sandbox` contains Python 3.12, Node.js 22 (npm/npx), bash, curl, jq, git, ripgrep and
+basic UNIX utilities. It runs as user `sandbox`, **UID 10002, GID 10001** (`anybot`, the same
+primary group as the backend). `HOME`, caches and temp files point at `/tmp`, so it works with a
+read-only root filesystem. The image is not a Compose service: the backend creates one container
+per user from it, on demand, through the Docker API.
+
+### Restricted Docker socket proxy
+
+The backend never mounts `/var/run/docker.sock`. It talks to `docker-proxy` at
+`DOCKER_HOST=tcp://docker-proxy:2375`:
+
+- `docker-proxy` and `backend` share the internal network `docker-proxy-net` (`internal: true`).
+  No host port is published, and services on the `anybot` network (Nginx, SearXNG, Postgres,
+  Redis) cannot resolve or reach it.
+- Only the socket is mounted into the proxy, read-only.
+- Allowed: `/containers/*` (list, inspect, create, start, stop, kill, wait, logs, exec create,
+  delete) and `/exec/*` (exec start/inspect), for GET as well as POST/DELETE
+  (`CONTAINERS=1`, `EXEC=1`, `POST=1`). `/_ping` and `/version` stay enabled for health checks.
+- Blocked with **403**: images, volumes, networks, build, commit, swarm, secrets, configs,
+  services, nodes, tasks, plugins, info, events, auth, distribution.
+- The proxy cannot restrict *what* a container-create request asks for (for example bind-mounting
+  a host path, or `--privileged`). The backend must always create sandboxes with the hardened
+  settings below, must only mount the user's own workspace, and must label and name sandbox
+  containers so it only ever acts on its own containers (`GET /containers/json` lists all
+  containers on the host). Treat backend compromise as equivalent to limited Docker API access.
+
+### Workspace mount and permissions
+
+- The `workspaces` volume has the fixed name `anybot_workspaces` (`SANDBOX_WORKSPACES_VOLUME`),
+  mounted in the backend at `/data/workspaces`.
+- `workspaces-init` runs once on every `docker compose up` (the backend waits for it to finish)
+  and prepares the volume: owner `10001:10001`, mode `2770` (setgid), and a default POSIX ACL
+  `group::rwx` on every directory. Because of the default ACL, directories created later
+  (for example `/data/workspaces/<user_id>` created by the backend with `os.makedirs`, umask 022)
+  come out as `2770` and files as `0660`, group `10001`, with no world access. Backend and
+  sandbox can therefore both read and overwrite each other's files without changing umask.
+- Contract for the backend:
+  1. Create `/data/workspaces/<user_id>` (and `uploads/`) before starting the sandbox; starting a
+     container whose subpath does not exist fails.
+  2. Create the sandbox with a volume mount using a subpath:
+     `"Mounts": [{"Type": "volume", "Source": SANDBOX_WORKSPACES_VOLUME, "Target": "/workspace", "VolumeOptions": {"Subpath": "<user_id>"}}]`.
+     Only that user's directory is visible at `/workspace`. Do not use bind mounts of host paths.
+  3. Hardening in `HostConfig`: `NetworkMode: "none"`, `ReadonlyRootfs: true`,
+     `CapDrop: ["ALL"]`, `SecurityOpt: ["no-new-privileges:true"]`,
+     `PidsLimit: SANDBOX_PIDS_LIMIT`, `Memory`/`MemorySwap` from `SANDBOX_MEMORY_LIMIT`,
+     `NanoCpus: SANDBOX_CPU_LIMIT * 1e9`, `Tmpfs: {"/tmp": "rw,nosuid,nodev,size=<SANDBOX_TMPFS_SIZE>"}`.
+     Leave `User` unset (image default `10002:10001`) or set `10002:10001`.
+  4. Run commands with `POST /containers/{id}/exec` then `POST /exec/{id}/start`; enforce
+     `SANDBOX_TIMEOUT_SECONDS` by killing the exec'd process (for example `timeout` inside the
+     command). The proxy does not limit execution time.
+  5. `/images/*` is blocked, so a missing `anybot-sandbox` image surfaces as HTTP 404
+     `No such image` on create. Build it with `make sandbox-build`.
+
+### Optional search service (SearXNG)
+
+`docker compose --profile search up -d` (or `make up-search`) also starts SearXNG. It is reachable
+only inside the `anybot` network at `SEARXNG_URL` (`http://searxng:8080`) and publishes no host
+port. `deploy/searxng/settings.yml` enables the JSON API (`search.formats: [html, json]`) and
+disables the bot limiter, so the backend can call
+`GET http://searxng:8080/search?q=<query>&format=json`. Set `SEARXNG_SECRET` in `.env`
+(`openssl rand -hex 32`). Without the profile the default stack starts normally and `web_search`
+can use Brave, Tavily or Serper instead (`SEARCH_PROVIDER`).
 
 ## Local development
 
@@ -132,7 +212,7 @@ The service worker precaches the app shell and static assets. Requests under `/a
 
 ### Make targets
 
-`make help` lists targets: `up`, `up-search`, `down`, `restart`, `logs`, `ps`, `build`, `compose-config`, `migrate`, `backup`, `lint`, `test`, `backend-dev`, `frontend-dev`, and more.
+`make help` lists targets: `up`, `up-search`, `sandbox-build`, `down`, `restart`, `logs`, `ps`, `build`, `compose-config`, `migrate`, `backup`, `lint`, `test`, `backend-dev`, `frontend-dev`, and more.
 
 ## TLS / reverse proxy in front of AnyBot
 
@@ -171,4 +251,4 @@ Changing `JWT_SECRET` invalidates outstanding access tokens; users simply sign i
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs backend ruff + pytest (with Postgres and Redis services), frontend lint + typecheck + unit tests + build, `docker compose config` validation, and builds the backend, frontend and Nginx images.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs backend ruff + pytest (with Postgres and Redis services), frontend lint + typecheck + unit tests + build, `docker compose config` validation (default and `--profile search`), and builds the backend, frontend, Nginx, sandbox and workspaces-init images, plus a sandbox smoke test.

@@ -100,3 +100,12 @@ jobs:
         run: docker build -t anybot-frontend:ci ./frontend
       - name: Build nginx entrypoint image (includes frontend build)
         run: docker build -f deploy/nginx/Dockerfile -t anybot-nginx:ci .
+      - name: Build sandbox image (M2)
+        run: docker build -t anybot-sandbox:ci deploy/sandbox
+      - name: Build workspaces-init image (M2)
+        run: docker build -t anybot-workspaces-init:ci deploy/workspaces-init
+      - name: Smoke test sandbox image as non-root with read-only rootfs
+        run: |
+          docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m --network none \
+            --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 128 --memory 512m --cpus 1 \
+            anybot-sandbox:ci bash -c 'test "$(id -u)" = 10002 && test "$(id -g)" = 10001 && python --version && node --version && rg --version && jq --version && git --version && curl --version >/dev/null && touch /tmp/ok && ! touch /nope'

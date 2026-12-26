@@ -7,7 +7,7 @@ FRONTEND := frontend
 .DEFAULT_GOAL := help
 
 .PHONY: help env up up-search down restart build logs ps compose-config \
-        lint test backend-install backend-dev backend-lint backend-test \
+        sandbox-build lint test backend-install backend-dev backend-lint backend-test \
         frontend-install frontend-dev frontend-lint frontend-typecheck frontend-build \
         migrate backup
 
@@ -29,6 +29,9 @@ up: env ## Build and start the stack in the background
 
 up-search: env ## Start the stack including the optional SearXNG service (M2)
 	$(COMPOSE) --profile search up -d --build
+
+sandbox-build: ## Build the M2 sandbox image (anybot-sandbox:latest)
+	docker build -t anybot-sandbox:latest deploy/sandbox
 
 down: ## Stop and remove containers (volumes are kept)
 	$(COMPOSE) down
