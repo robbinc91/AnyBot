@@ -640,3 +640,37 @@ def test_09_stop_cancels_sync_delegation_not_async_and_deny_path(stack: dict[str
     async_rows = [d for d in dels if d["mode"] == "async"]
     assert sync_rows and sync_rows[0]["status"] == "cancelled", dels
     assert async_rows and async_rows[0]["status"] == "completed" and "SURVIVED_STOP_OK" in (async_rows[0]["response_text"] or ""), dels
+
+
+def test_10_room_message_start_user_message_id_is_persisted_user_message(stack: dict[str, Any]) -> None:
+    """BUG-M4-02 regression: every room SSE message_start carries the persisted user message id."""
+    httpx.post(f"{MOCK_LLM_HOST}/_qa/reset", timeout=5.0)
+    c, ah, mk = stack["client"], stack["admin_h"], stack["mk_bot"]
+    be = mk(ah, "Backend Engineer", system_prompt="SYS_ID_BE")
+    qa = mk(ah, "QA", system_prompt="SYS_ID_QA")
+    _mock_rule({"system_match": "SYS_ID_BE", "steps": [{"text": "BE_ROOM_REPLY"}]})
+    _mock_rule({"system_match": "SYS_ID_QA", "steps": [{"text": "QA_ROOM_REPLY"}]})
+    room = c.post("/api/v1/rooms", headers=ah, json={"title": "ID Contract Room", "bot_ids": [be["id"], qa["id"]], "routing_mode": "round_robin", "max_bot_turns": 2}).json()
+    rid = room["id"]
+
+    content = '@"Backend Engineer" please check'
+    st, evs, _ = _stream_post(c, f"{API}/rooms/{rid}/messages", ah, {"content": content})
+    assert st == 200
+    starts = [e["data"] for e in evs if e["event"] == "message_start"]
+    assert len(starts) >= 1, [e["event"] for e in evs]
+
+    body = c.get(f"/api/v1/rooms/{rid}/messages", headers=ah).json()
+    msgs = body if isinstance(body, list) else body.get("items", body.get("messages"))
+    user_msgs = [m for m in msgs if m["role"] == "user" and m["content"] == content]
+    assert len(user_msgs) == 1, msgs
+    persisted_user_msg_id = user_msgs[0]["id"]
+    assistant_ids = {m["id"] for m in msgs if m["role"] == "assistant"}
+
+    for ms in starts:
+        print(f"message_start message_id={ms['message_id']} user_message_id={ms.get('user_message_id')} persisted_user_msg_id={persisted_user_msg_id}")
+        assert "user_message_id" in ms, ms
+        assert ms["user_message_id"] != ms["message_id"], f"BUG-M4-02 collision: {ms}"
+        assert ms["user_message_id"] == persisted_user_msg_id, f"user_message_id mismatch: {ms} vs {persisted_user_msg_id}"
+        assert ms["message_id"] in assistant_ids, ms
+    # Each bot turn has its own assistant message id.
+    assert len({ms["message_id"] for ms in starts}) == len(starts)
