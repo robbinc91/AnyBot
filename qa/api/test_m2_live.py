@@ -614,8 +614,9 @@ def test_06_output_truncation_20480_and_timeout(env: dict[str, Any]) -> None:
     # Bob cannot download Alice's full output
     assert httpx.get(f"{API}/files/{out_fid}/content", headers=_auth_hdr(env["bob_tok"]), timeout=10.0).status_code == 404
 
-    # Timeout enforcement: lower Admin timeout to 3s, run sleep 20
-    assert httpx.patch(f"{API}/admin/settings", headers=_auth_hdr(env["admin_tok"]), json={"sandbox_timeout_seconds": 3}, timeout=10.0).status_code == 200
+    # Timeout enforcement: API enforces ge=5 on sandbox_timeout_seconds; lower to 5s, run sleep 20
+    assert httpx.patch(f"{API}/admin/settings", headers=_auth_hdr(env["admin_tok"]), json={"sandbox_timeout_seconds": 3}, timeout=10.0).status_code == 422
+    assert httpx.patch(f"{API}/admin/settings", headers=_auth_hdr(env["admin_tok"]), json={"sandbox_timeout_seconds": 5}, timeout=10.0).status_code == 200
     try:
         _set_rule("SLOW_CMD", [
             {"tool_calls": [{"id": "t2", "name": "shell_exec", "arguments": {"command": "sleep 20"}}]},
@@ -1016,10 +1017,21 @@ def test_10_mcp_stdio_isolation_probe(env: dict[str, Any]) -> None:
     ])
     evs = _send_chat_sse(admin_tok, conv, "STDIO_PROBE", timeout=30.0)
     txt = "".join(e["data"].get("delta", "") for e in evs if e["event"] == "token")
-    # Assert NFR-M2-SEC-8: stdio MUST run in sandbox (uid=10002, no /app/app/main.py, no /data/uploads)
-    assert "10002" in txt and '"has_app_main": false' in txt and '"has_data_uploads": false' in txt, (
-        f"NFR-M2-SEC-8 VIOLATION: stdio MCP executed inside the backend container! Output: {txt}"
-    )
+    # Assert NFR-M2-SEC-8: stdio MUST run in sandbox (uid=10002, no /app/app/main.py, no /data/uploads, no backend secrets)
+    assert txt.startswith("PROBE="), f"Unexpected probe output: {txt}"
+    tool_results = json.loads(txt[len("PROBE="):])
+    outer = json.loads(tool_results[0]["content"])
+    probe = json.loads(outer["content"][0]["text"])
+    assert probe["uid"] == 10002, f"Expected uid 10002, got {probe}"
+    assert probe["has_app_main"] is False, f"Backend /app/app/main.py visible: {probe}"
+    assert probe["has_data_uploads"] is False, f"/data/uploads visible: {probe}"
+    if COMPOSE_CMD:
+        be_host = _compose("exec", "-T", "backend", "hostname").stdout.strip()
+        assert probe["hostname"] != be_host, f"stdio MCP ran on backend hostname {be_host}: {probe}"
+    env_names = set(probe["env_names"])
+    assert "MCP_STDIO_SECRET" in env_names, probe
+    for forbidden in ("JWT_SECRET", "MASTER_ENCRYPTION_KEY", "DATABASE_URL", "POSTGRES_PASSWORD", "REDIS_URL"):
+        assert forbidden not in env_names, f"Backend secret env {forbidden} leaked to stdio MCP: {env_names}"
 
 
 # ---------------------------------------------------------------------------

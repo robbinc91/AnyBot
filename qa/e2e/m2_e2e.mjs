@@ -99,18 +99,46 @@ try {
   attachListeners(page, 'alice-desktop')
   await loginUI(page, ALICE_EMAIL, ALICE_PW)
 
-  await test('E2E-M2-01: /memories page loads and attempts Add Memory', async () => {
+  await test('E2E-M2-01: /memories Add, Search, Edit, Delete CRUD', async () => {
     await page.goto(`${BASE}/memories`, { waitUntil: 'networkidle' })
     await page.getByLabel('Search memories').waitFor({ state: 'visible' })
-    await page.screenshot({ path: `${SCREENSHOT_DIR}/memories-desktop.png` })
-    // Try adding a memory via UI (exposes BUG-M2-002 on real Postgres 16!)
+    // Add
+    const marker = `E2E_MEM_${Date.now()}`
     const addBtn = page.getByRole('button', { name: /add memory|new memory/i }).first()
     await addBtn.click()
-    await page.getByPlaceholder(/Prefer concise TypeScript/i).fill('E2E_MEM_TEST_VALUE')
+    await page.getByPlaceholder(/Prefer concise TypeScript/i).fill(`${marker} initial fact`)
     const respPromise = page.waitForResponse((r) => r.url().includes('/api/v1/memories') && r.request().method() === 'POST', { timeout: 10000 })
     await page.getByRole('button', { name: /^save|^create|^add$/i }).last().click()
     const resp = await respPromise
-    assert.equal(resp.status(), 201, `POST /memories returned ${resp.status()} (BUG-M2-002: Postgres content_tsv generated column)`)
+    assert.equal(resp.status(), 201, `POST /memories returned ${resp.status()}`)
+    const created = await resp.json()
+    const card = page.getByTestId(`memory-card-${created.id}`)
+    await card.waitFor({ state: 'visible', timeout: 10000 })
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/memories-desktop.png` })
+
+    // Search (Postgres FTS content_tsv)
+    await page.getByLabel('Search memories').fill(marker)
+    await page.waitForTimeout(500)
+    await card.waitFor({ state: 'visible', timeout: 10000 })
+
+    // Edit
+    await card.getByLabel(`Edit memory ${created.id}`).click()
+    const editedText = `${marker} updated fact`
+    await card.locator(`#edit-content-${created.id}`).fill(editedText)
+    const patchPromise = page.waitForResponse((r) => r.url().includes(`/api/v1/memories/${created.id}`) && r.request().method() === 'PATCH', { timeout: 10000 })
+    await card.getByRole('button', { name: /^save$/i }).click()
+    assert.equal((await patchPromise).status(), 200, 'PATCH /memories/:id failed')
+    await card.getByText(editedText).waitFor({ state: 'visible', timeout: 10000 })
+
+    // Delete
+    await card.getByLabel(`Delete memory ${created.id}`).click()
+    const delPromise = page.waitForResponse((r) => r.url().includes(`/api/v1/memories/${created.id}`) && r.request().method() === 'DELETE', { timeout: 10000 })
+    await page.getByRole('button', { name: /^delete$/i }).last().click()
+    assert.equal((await delPromise).status(), 204, 'DELETE /memories/:id failed')
+    await card.waitFor({ state: 'detached', timeout: 10000 })
+
+    // Clear search
+    await page.getByLabel('Clear search').click()
   })
 
   await test('E2E-M2-02: /routines CRUD, pause/resume, Run now, run history, delete', async () => {
