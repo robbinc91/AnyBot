@@ -10,6 +10,9 @@ from app.schemas.files import FileOut
 
 MessageRole = Literal["user", "assistant", "system", "tool"]
 MessageStatus = Literal["pending", "streaming", "complete", "stopped", "error", "awaiting_approval"]
+RoomRoutingMode = Literal["round_robin", "coordinator"]
+DelegationMode = Literal["sync", "async"]
+DelegationStatus = Literal["queued", "running", "completed", "failed", "timed_out", "cancelled"]
 
 
 class ConversationCreateRequest(BaseModel):
@@ -66,6 +69,8 @@ class MessageOut(BaseModel):
     usage: dict[str, Any] | None = None
     error: str | None = None
     seq: int
+    sender_bot_id: uuid.UUID | None = None
+    sender_bot_name: str | None = None
     files: list[FileOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -75,3 +80,81 @@ class StopGenerationOut(BaseModel):
     ok: bool = True
     message_id: uuid.UUID
     status: MessageStatus
+
+
+class RoomParticipantOut(BaseModel):
+    bot_id: uuid.UUID
+    name: str
+    description: str | None = None
+    avatar_icon: str | None = None
+    position: int
+
+
+class RoomCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    bot_ids: list[uuid.UUID] = Field(min_length=2, max_length=10)
+    room_instructions: str | None = Field(default=None, max_length=16000)
+    routing_mode: RoomRoutingMode = "round_robin"
+    coordinator_bot_id: uuid.UUID | None = None
+    max_bot_turns: int = Field(default=5, ge=1, le=10)
+
+
+class RoomUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    room_instructions: str | None = Field(default=None, max_length=16000)
+    routing_mode: RoomRoutingMode | None = None
+    coordinator_bot_id: uuid.UUID | None = None
+    max_bot_turns: int | None = Field(default=None, ge=1, le=10)
+    is_archived: bool | None = None
+
+
+class RoomParticipantAddRequest(BaseModel):
+    bot_id: uuid.UUID
+
+
+class RoomOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    title: str
+    kind: str = "room"
+    room_instructions: str | None = None
+    routing_mode: RoomRoutingMode = "round_robin"
+    coordinator_bot_id: uuid.UUID | None = None
+    max_bot_turns: int = 5
+    is_archived: bool = False
+    participants: list[RoomParticipantOut] = Field(default_factory=list)
+    last_message_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RoomStopOut(BaseModel):
+    stopped: bool = True
+    room_id: uuid.UUID
+    active_message_id: uuid.UUID | None = None
+
+
+class DelegationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    parent_conversation_id: uuid.UUID | None = None
+    parent_message_id: uuid.UUID | None = None
+    caller_bot_id: uuid.UUID | None = None
+    caller_bot_name: str | None = None
+    target_bot_id: uuid.UUID | None = None
+    target_bot_name: str | None = None
+    target_conversation_id: uuid.UUID | None = None
+    depth: int
+    mode: DelegationMode
+    task: str
+    context: str | None = None
+    status: DelegationStatus
+    response_text: str | None = None
+    error: str | None = None
+    duration_ms: int | None = None
+    created_at: datetime
+    completed_at: datetime | None = None

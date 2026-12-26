@@ -26,7 +26,11 @@ EXPECTED_M2_TABLES = {
     "routine_runs",
     "mcp_servers",
 }
-EXPECTED_TABLES = EXPECTED_M1_TABLES | EXPECTED_M2_TABLES
+EXPECTED_M4_TABLES = {
+    "conversation_participants",
+    "bot_delegations",
+}
+EXPECTED_TABLES = EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M4_TABLES
 
 
 def _alembic_config(db_url: str) -> Config:
@@ -73,6 +77,17 @@ def test_alembic_upgrade_and_downgrade_sqlite(tmp_path: Path, monkeypatch):
     assert "uq_bots_user_default" in bot_indexes
     mcp_cols = {c["name"] for c in inspector.get_columns("mcp_servers")}
     assert {"has_headers", "has_env", "health_status"}.issubset(mcp_cols)
+    conv_cols = {c["name"] for c in inspector.get_columns("conversations")}
+    assert {
+        "room_instructions",
+        "routing_mode",
+        "coordinator_bot_id",
+        "max_bot_turns",
+    }.issubset(conv_cols)
+    msg_cols = {c["name"] for c in inspector.get_columns("messages")}
+    assert {"sender_bot_id", "sender_bot_name"}.issubset(msg_cols)
+    app_cols = {c["name"] for c in inspector.get_columns("tool_approvals")}
+    assert {"bot_id", "bot_name"}.issubset(app_cols)
 
     # Verify downgrade removes all M1 tables cleanly.
     command.downgrade(cfg, "base")
@@ -146,6 +161,11 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
         "ck_routine_runs_valid_status",
         "ck_mcp_servers_valid_transport",
         "ck_mcp_servers_valid_health_status",
+        "ck_conversations_valid_routing_mode",
+        "ck_conversations_valid_max_bot_turns",
+        "ck_bot_delegations_valid_depth",
+        "ck_bot_delegations_valid_mode",
+        "ck_bot_delegations_valid_status",
     ):
         assert expected_ck in sql
 

@@ -6,6 +6,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -95,10 +96,24 @@ class ActiveStream:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     subscribers: list[asyncio.Queue[SSEPayload]] = field(default_factory=list)
     task: asyncio.Task[None] | None = None
+    # M4: optional speaker attribution merged into every emitted event (rooms / delegations).
+    bot_id: uuid.UUID | None = None
+    bot_name: str | None = None
+    extra_event_fields: dict[str, Any] = field(default_factory=dict)
+    on_emit: Callable[[str, dict[str, Any]], None] | None = None
+    delegation_timer: Any = None
+    final_status: str = "pending"
+    error_code: str | None = None
+    error_message: str | None = None
 
     def emit(self, event_type: str, data: dict[str, Any]) -> None:
+        payload = {**self.extra_event_fields, **data} if self.extra_event_fields else data
+        if self.on_emit is not None:
+            self.event_seq += 1
+            self.on_emit(event_type, payload)
+            return
         self.event_seq += 1
-        item: SSEPayload = (self.event_seq, event_type, data)
+        item: SSEPayload = (self.event_seq, event_type, payload)
         for q in list(self.subscribers):
             q.put_nowait(item)
 
@@ -262,14 +277,21 @@ def _build_llm_messages(
     provider: LLMProvider,
     model_id: str,
     settings: Settings,
+    room_instructions: str | None = None,
+    speaker_bot_id: uuid.UUID | None = None,
 ) -> tuple[list[ChatMessage], list[str]]:
     """Build provider-agnostic ChatMessages with extracted text, vision parts, and notices."""
     model_has_vision = supports_vision(provider.type, model_id, provider.extra_config or {})
     notices: list[str] = []
     chat_messages: list[ChatMessage] = []
 
+    system_parts: list[str] = []
     if bot is not None and bot.system_prompt.strip():
-        chat_messages.append(ChatMessage(role="system", content=bot.system_prompt.strip()))
+        system_parts.append(bot.system_prompt.strip())
+    if room_instructions and room_instructions.strip():
+        system_parts.append(room_instructions.strip())
+    if system_parts:
+        chat_messages.append(ChatMessage(role="system", content="\n\n".join(system_parts)))
 
     history_msgs: list[ChatMessage] = []
     for msg in history:
@@ -320,6 +342,15 @@ def _build_llm_messages(
                 history_msgs.append(ChatMessage(role="user", content=parts))
             else:
                 history_msgs.append(ChatMessage(role="user", content=combined_text))
+        elif (
+            msg.role == "assistant"
+            and speaker_bot_id is not None
+            and msg.sender_bot_name
+            and msg.sender_bot_id != speaker_bot_id
+        ):
+            history_msgs.append(
+                ChatMessage(role="user", content=f"[{msg.sender_bot_name}]: {msg.content}")
+            )
         else:
             history_msgs.append(ChatMessage(role=msg.role, content=msg.content))  # type: ignore[arg-type]
 
@@ -353,6 +384,10 @@ def _message_start_payload(stream: ActiveStream) -> dict[str, Any]:
         "provider_id": str(stream.provider_id) if stream.provider_id else None,
         "created_at": stream.created_at.isoformat(),
     }
+    if stream.bot_id is not None:
+        payload["bot_id"] = str(stream.bot_id)
+    if stream.bot_name:
+        payload["bot_name"] = stream.bot_name
     if stream.notices:
         payload["notice"] = " ".join(stream.notices)
     return payload
@@ -400,9 +435,17 @@ async def _run_streaming_task(
     chat_request: ChatRequest,
     settings: Settings,
     bot_id: uuid.UUID | None = None,
+    bot_name: str | None = None,
     enabled_tool_specs: list[ToolSpec] | None = None,
     execution_policy: str = "safe_reads_auto",
     headless_routine: bool = False,
+    headless_delegation: bool = False,
+    delegation_chain: tuple[uuid.UUID, ...] = (),
+    delegation_depth: int = 0,
+    parent_stream: ActiveStream | None = None,
+    approval_conversation_id: uuid.UUID | None = None,
+    approval_message_id: uuid.UUID | None = None,
+    manage_registry: bool = True,
 ) -> None:
     """Background task running the bounded agent tool loop and persisting results independently."""
     watcher = asyncio.create_task(_watch_redis_cancel(stream, settings))
@@ -571,16 +614,18 @@ async def _run_streaming_task(
                     "finished_at": None,
                 }
                 persisted_tool_calls.append(tc_record)
-                stream.emit(
-                    "tool_call_start",
-                    {
-                        "message_id": str(stream.message_id),
-                        "tool_call_id": tc.id,
-                        "name": tc.name,
-                        "arguments": tc_args,
-                        "started_at": started_iso,
-                    },
-                )
+                start_payload: dict[str, Any] = {
+                    "message_id": str(stream.message_id),
+                    "tool_call_id": tc.id,
+                    "name": tc.name,
+                    "arguments": tc_args,
+                    "started_at": started_iso,
+                }
+                if tc.name == "delegate_to_bot":
+                    start_payload["mode"] = str(tc_args.get("mode") or "sync")
+                    if tc_args.get("target_bot"):
+                        start_payload["target_bot_name"] = str(tc_args.get("target_bot"))
+                stream.emit("tool_call_start", start_payload)
                 await _persist_message_state(
                     message_id=stream.message_id,
                     conversation_id=stream.conversation_id,
@@ -609,28 +654,37 @@ async def _run_streaming_task(
                     need_approval = requires_approval(execution_policy, tc.name)
                     approved = True
                     if need_approval:
-                        if headless_routine:
+                        if headless_routine or headless_delegation:
                             approved = False
+                            reason_code = (
+                                "approval_required_in_headless_routine"
+                                if headless_routine
+                                else "approval_required_in_headless_delegation"
+                            )
                             tool_output = ToolExecutionOutput(
                                 status="denied",
                                 output={
                                     "status": "denied",
-                                    "reason": "approval_required_in_headless_routine",
+                                    "reason": reason_code,
                                 },
-                                error="Approval required in headless routine.",
+                                error="Approval required in headless execution.",
                             )
                         else:
+                            eff_conv_id = approval_conversation_id or stream.conversation_id
+                            eff_msg_id = approval_message_id or stream.message_id
                             async with factory() as app_db:
                                 ttl = await get_approval_timeout_seconds(app_db, settings)
                                 approval_row = await create_approval(
                                     app_db,
                                     user_id=stream.user_id,
-                                    conversation_id=stream.conversation_id,
-                                    message_id=stream.message_id,
+                                    conversation_id=eff_conv_id,
+                                    message_id=eff_msg_id,
                                     tool_call_id=tc.id,
                                     tool_name=tc.name,
                                     arguments=tc_args,
                                     timeout_seconds=ttl,
+                                    bot_id=bot_id,
+                                    bot_name=bot_name,
                                 )
                                 await app_db.commit()
                                 await app_db.refresh(approval_row)
@@ -645,24 +699,57 @@ async def _run_streaming_task(
                                 status="awaiting_approval",
                                 tool_calls=persisted_tool_calls,
                             )
-                            stream.emit(
-                                "tool_approval_required",
-                                {
-                                    "message_id": str(stream.message_id),
-                                    "tool_call_id": tc.id,
-                                    "approval_id": str(approval_row.id),
-                                    "name": tc.name,
-                                    "arguments": tc_args,
-                                    "expires_at": approval_row.expires_at.isoformat(),
-                                },
+                            approval_payload: dict[str, Any] = {
+                                "message_id": str(eff_msg_id),
+                                "tool_call_id": tc.id,
+                                "approval_id": str(approval_row.id),
+                                "name": tc.name,
+                                "arguments": tc_args,
+                                "expires_at": approval_row.expires_at.isoformat(),
+                            }
+                            if bot_id is not None:
+                                approval_payload["bot_id"] = str(bot_id)
+                            if bot_name:
+                                approval_payload["bot_name"] = bot_name
+                            approval_emitter = (
+                                parent_stream if parent_stream is not None else stream
                             )
+                            approval_emitter.emit("tool_approval_required", approval_payload)
 
-                            decision = await wait_for_approval(
-                                approval_row.id,
-                                cancel_event=stream.cancel_event,
-                                settings=settings,
-                            )
+                            timer = stream.delegation_timer
+                            if timer is not None:
+                                timer.pause(approval_row.id)
+                            try:
+                                decision = await wait_for_approval(
+                                    approval_row.id,
+                                    cancel_event=stream.cancel_event,
+                                    settings=settings,
+                                )
+                            finally:
+                                if timer is not None:
+                                    timer.resume(approval_row.id)
                             if decision == "cancelled":
+                                target_app_status = (
+                                    "expired"
+                                    if (timer is not None and timer.timed_out)
+                                    else "denied"
+                                )
+                                try:
+                                    from app.services.approvals import (
+                                        expire_or_deny_pending_approval,
+                                    )
+
+                                    async with factory() as clean_db:
+                                        await expire_or_deny_pending_approval(
+                                            clean_db,
+                                            approval_id=approval_row.id,
+                                            new_status=target_app_status,
+                                        )
+                                        await clean_db.commit()
+                                except Exception as app_exc:  # noqa: BLE001
+                                    logger.debug(
+                                        "Approval cleanup skipped: %s", type(app_exc).__name__
+                                    )
                                 final_status = "stopped"
                                 finish_reason = "stopped"
                                 cancelled_during_tools = True
@@ -696,6 +783,21 @@ async def _run_streaming_task(
                                     conversation_id=stream.conversation_id,
                                     message_id=stream.message_id,
                                     headless_routine=headless_routine,
+                                    headless_delegation=headless_delegation,
+                                    delegation_chain=delegation_chain
+                                    or ((bot_id,) if bot_id is not None else ()),
+                                    delegation_depth=delegation_depth,
+                                    parent_stream=(
+                                        parent_stream if parent_stream is not None else stream
+                                    ),
+                                    approval_conversation_id=(
+                                        approval_conversation_id or stream.conversation_id
+                                    ),
+                                    approval_message_id=(
+                                        approval_message_id or stream.message_id
+                                    ),
+                                    cancel_event=stream.cancel_event,
+                                    extra={"delegation_timer": stream.delegation_timer},
                                 )
                                 tool_output = await spec.handler(ctx, tc_args)
                         except Exception as exc:  # noqa: BLE001 - isolate tool errors from loop
@@ -718,21 +820,24 @@ async def _run_streaming_task(
                 tc_record["duration_ms"] = duration_ms
                 tc_record["finished_at"] = finished_iso
 
-                stream.emit(
-                    "tool_call_result",
-                    {
-                        "message_id": str(stream.message_id),
-                        "tool_call_id": tc.id,
-                        "name": tc.name,
-                        "status": tool_output.status,
-                        "output": safe_output,
-                        "error": safe_error,
-                        "truncated": tool_output.truncated,
-                        "output_file_id": tool_output.output_file_id,
-                        "duration_ms": duration_ms,
-                        "finished_at": finished_iso,
-                    },
-                )
+                result_payload: dict[str, Any] = {
+                    "message_id": str(stream.message_id),
+                    "tool_call_id": tc.id,
+                    "name": tc.name,
+                    "status": tool_output.status,
+                    "output": safe_output,
+                    "error": safe_error,
+                    "truncated": tool_output.truncated,
+                    "output_file_id": tool_output.output_file_id,
+                    "duration_ms": duration_ms,
+                    "finished_at": finished_iso,
+                }
+                if tc.name == "delegate_to_bot" and isinstance(safe_output, dict):
+                    for key in ("delegation_id", "target_bot_id", "target_bot_name", "mode"):
+                        if key in safe_output and safe_output[key] is not None:
+                            result_payload[key] = safe_output[key]
+                            tc_record[key] = safe_output[key]
+                stream.emit("tool_call_result", result_payload)
                 await _persist_message_state(
                     message_id=stream.message_id,
                     conversation_id=stream.conversation_id,
@@ -831,8 +936,12 @@ async def _run_streaming_task(
                     },
                 )
         finally:
-            _active_by_conversation.pop(stream.conversation_id, None)
-            _active_by_message.pop(stream.message_id, None)
+            stream.final_status = final_status
+            stream.error_code = error_code
+            stream.error_message = error_message
+            if manage_registry:
+                _active_by_conversation.pop(stream.conversation_id, None)
+                _active_by_message.pop(stream.message_id, None)
             stream.finish()
 
 
@@ -919,6 +1028,12 @@ async def start_chat_stream(
 ):
     """Persist user + assistant messages, start background generation, return SSE generator."""
     conv = await get_owned_conversation(db, conversation_id=conversation_id, user=user)
+    if conv.kind == "room":
+        raise AppError(
+            400,
+            f"Group rooms must receive messages via /api/v1/rooms/{conv.id}/messages.",
+            "use_room_endpoint",
+        )
     if conv.is_archived:
         raise AppError(409, "Archived conversations are read-only.", "conversation_archived")
 
@@ -1121,6 +1236,7 @@ async def start_chat_stream(
             chat_request=chat_request,
             settings=settings,
             bot_id=bot.id if bot is not None else None,
+            bot_name=bot.name if bot is not None else None,
             enabled_tool_specs=enabled_tool_specs,
             execution_policy=execution_policy,
         )
@@ -1421,6 +1537,7 @@ async def run_headless_chat_turn(
         chat_request=chat_request,
         settings=settings,
         bot_id=bot.id,
+        bot_name=bot.name,
         enabled_tool_specs=enabled_tool_specs,
         execution_policy=execution_policy,
         headless_routine=True,

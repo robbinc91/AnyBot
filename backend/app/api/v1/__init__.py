@@ -13,6 +13,7 @@ from app.api.v1 import (
     mcp,
     memories,
     providers,
+    rooms,
     routines,
     users,
 )
@@ -25,6 +26,7 @@ api_router.include_router(admin.router)
 api_router.include_router(providers.router)
 api_router.include_router(bots.router)
 api_router.include_router(conversations.router)
+api_router.include_router(rooms.router)
 api_router.include_router(files.router)
 api_router.include_router(memories.router)
 api_router.include_router(approvals.router)

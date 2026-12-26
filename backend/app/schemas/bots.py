@@ -14,6 +14,8 @@ class EnabledTools(BaseModel):
     shell: bool = False
     web_search: bool = False
     mcp_server_ids: list[str] = Field(default_factory=list)
+    delegation: bool = False
+    delegation_allowed_bot_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
 class BotCreateRequest(BaseModel):

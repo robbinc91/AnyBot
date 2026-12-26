@@ -14,6 +14,8 @@ from app.core.errors import register_exception_handlers
 from app.core.rate_limit import AuthRateLimitMiddleware, close_redis_client
 from app.db.session import dispose_engine, get_session_factory
 from app.services.chat import wait_for_all_streams
+from app.services.delegation import wait_for_all_delegation_tasks
+from app.services.rooms import wait_for_all_room_runs
 from app.services.routines import start_scheduler, stop_scheduler
 from app.services.users import seed_initial_admin
 
@@ -40,7 +42,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await stop_scheduler()
+        await wait_for_all_room_runs()
         await wait_for_all_streams()
+        await wait_for_all_delegation_tasks()
     await close_redis_client()
     await dispose_engine()
 

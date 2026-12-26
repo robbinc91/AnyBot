@@ -48,10 +48,15 @@ async def list_conversations(
     bot_id: uuid.UUID | None = None,
     q: str | None = None,
     archived: bool | None = None,
+    kind: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> list[Conversation]:
     stmt = select(Conversation).where(Conversation.user_id == user.id)
+    if kind is not None:
+        stmt = stmt.where(Conversation.kind == kind)
+    else:
+        stmt = stmt.where(Conversation.kind.notin_(("room", "delegation")))
 
     if bot_id is not None:
         stmt = stmt.where(Conversation.bot_id == bot_id)
@@ -205,6 +210,8 @@ async def list_messages(
             usage=m.usage,
             error=m.error,
             seq=m.seq,
+            sender_bot_id=m.sender_bot_id,
+            sender_bot_name=m.sender_bot_name,
             files=files_by_msg.get(m.id, []),
             created_at=m.created_at,
             updated_at=m.updated_at,

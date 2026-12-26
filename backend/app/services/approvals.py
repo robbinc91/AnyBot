@@ -39,8 +39,13 @@ def approval_redis_channel(approval_id: uuid.UUID) -> str:
     return f"approval:{approval_id}"
 
 
+DELEGATION_TOOLS = frozenset({"delegate_to_bot", "list_collaborator_bots"})
+
+
 def requires_approval(execution_policy: str, tool_name: str) -> bool:
     """Return True if invoking tool_name under execution_policy requires user approval (§14)."""
+    if tool_name in DELEGATION_TOOLS:
+        return False
     is_mcp = tool_name.startswith("mcp__")
     if execution_policy == "auto_all":
         return False
@@ -95,6 +100,8 @@ async def create_approval(
     tool_name: str,
     arguments: dict[str, Any],
     timeout_seconds: int = 300,
+    bot_id: uuid.UUID | None = None,
+    bot_name: str | None = None,
 ) -> ToolApproval:
     now = utcnow()
     approval = ToolApproval(
@@ -104,6 +111,8 @@ async def create_approval(
         message_id=message_id,
         tool_call_id=strip_null_bytes(tool_call_id),
         tool_name=strip_null_bytes(tool_name),
+        bot_id=bot_id,
+        bot_name=strip_null_bytes(bot_name)[:120] if bot_name else None,
         arguments=strip_null_bytes(arguments),
         status="pending",
         expires_at=now + timedelta(seconds=timeout_seconds),
@@ -244,3 +253,20 @@ async def wait_for_approval(
                 await pubsub.aclose()
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Redis pubsub cleanup error: %s", type(exc).__name__)
+
+
+async def expire_or_deny_pending_approval(
+    db: AsyncSession,
+    *,
+    approval_id: uuid.UUID,
+    new_status: str,
+) -> None:
+    """Mark a still-pending approval as 'expired' or 'denied' during timeout/cancel (§16.4 #5)."""
+    if new_status not in ("expired", "denied"):
+        return
+    res = await db.execute(select(ToolApproval).where(ToolApproval.id == approval_id))
+    row = res.scalar_one_or_none()
+    if row is not None and row.status == "pending":
+        row.status = new_status
+        row.resolved_at = utcnow()
+        await db.flush()
