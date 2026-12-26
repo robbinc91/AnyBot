@@ -156,7 +156,7 @@ The backend never mounts `/var/run/docker.sock`. It talks to `docker-proxy` at
      Only that user's directory is visible at `/workspace`. Do not use bind mounts of host paths.
   3. Hardening in `HostConfig`: `NetworkMode: "none"`, `ReadonlyRootfs: true`,
      `CapDrop: ["ALL"]`, `SecurityOpt: ["no-new-privileges:true"]`,
-     `PidsLimit: SANDBOX_PIDS_LIMIT`, `Memory`/`MemorySwap` from `SANDBOX_MEMORY_LIMIT`,
+     `PidsLimit: SANDBOX_PIDS_LIMIT`, `Memory`/`MemorySwap` from `SANDBOX_MEMORY_MB` (MiB),
      `NanoCpus: SANDBOX_CPU_LIMIT * 1e9`, `Tmpfs: {"/tmp": "rw,nosuid,nodev,size=<SANDBOX_TMPFS_SIZE>"}`.
      Leave `User` unset (image default `10002:10001`) or set `10002:10001`.
   4. Run commands with `POST /containers/{id}/exec` then `POST /exec/{id}/start`; enforce
