@@ -17,6 +17,7 @@ from app.db import session as db_session_module
 from app.db.base import Base
 from app.db.session import configure_db, dispose_engine
 from app.main import create_app
+from app.services.chat import wait_for_all_streams
 from app.services.providers import clear_models_cache, set_transport_override
 
 TEST_JWT_SECRET = "test-jwt-secret-key-at-least-32-bytes-long!"
@@ -47,6 +48,8 @@ def test_settings(tmp_path: Path) -> Settings:
         public_url="http://localhost:8080",
         cors_origins="http://localhost:5173",
         provider_models_cache_ttl_seconds=60,
+        uploads_dir=str(tmp_path / "uploads"),
+        workspaces_dir=str(tmp_path / "workspaces"),
     )
 
 
@@ -98,6 +101,7 @@ async def app_instance(test_settings: Settings, fake_redis, monkeypatch: pytest.
     app.dependency_overrides.clear()
     clear_models_cache()
     set_transport_override(None)
+    await wait_for_all_streams()
     await dispose_engine()
 
 
