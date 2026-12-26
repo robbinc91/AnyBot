@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    literal_column,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -213,8 +214,8 @@ class Bot(Base, TimestampMixin):
         JSONType,
         nullable=False,
         default=_default_enabled_tools,
-        server_default=text(
-            """'{"memory":false,"shell":false,"web_search":false,"mcp_server_ids":[]}'"""
+        server_default=literal_column(
+            """'{"memory": false, "shell": false, "web_search": false, "mcp_server_ids": []}'"""
         ),
     )
     execution_policy: Mapped[str] = mapped_column(

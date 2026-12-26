@@ -33,6 +33,11 @@ def upgrade() -> None:
     uuid_default = sa.text("gen_random_uuid()") if is_pg else None
     bool_true = sa.text("true") if is_pg else sa.text("1")
     bool_false = sa.text("false") if is_pg else sa.text("0")
+    enabled_tools_default = sa.literal_column(
+        '\'{"memory": false, "shell": false, "web_search": false, "mcp_server_ids": []}\'::jsonb'
+        if is_pg
+        else '\'{"memory": false, "shell": false, "web_search": false, "mcp_server_ids": []}\''
+    )
 
     # ---- users --------------------------------------------------------------
     op.create_table(
@@ -58,7 +63,7 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.func.now(),
         ),
-        sa.CheckConstraint("role IN ('admin', 'user')", name="ck_users_valid_role"),
+        sa.CheckConstraint("role IN ('admin', 'user')", name="valid_role"),
         sa.UniqueConstraint("email", name="uq_users_email"),
         sa.UniqueConstraint("username", name="uq_users_username"),
     )
@@ -164,7 +169,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "type IN ('openai', 'anthropic', 'xai', 'ollama', 'openai-compatible')",
-            name="ck_llm_providers_valid_type",
+            name="valid_type",
         ),
     )
     op.create_index("ix_llm_providers_owner_user_id", "llm_providers", ["owner_user_id"])
@@ -202,9 +207,7 @@ def upgrade() -> None:
             "enabled_tools",
             json_type,
             nullable=False,
-            server_default=sa.text(
-                """'{"memory":false,"shell":false,"web_search":false,"mcp_server_ids":[]}'"""
-            ),
+            server_default=enabled_tools_default,
         ),
         sa.Column(
             "execution_policy",
@@ -227,7 +230,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "execution_policy IN ('safe_reads_auto', 'approve_every', 'auto_all')",
-            name="ck_bots_valid_execution_policy",
+            name="valid_execution_policy",
         ),
     )
     op.create_index("ix_bots_user_id", "bots", ["user_id"])
@@ -342,12 +345,12 @@ def upgrade() -> None:
         sa.UniqueConstraint("conversation_id", "seq", name="uq_messages_conversation_seq"),
         sa.CheckConstraint(
             "role IN ('user', 'assistant', 'system', 'tool')",
-            name="ck_messages_valid_role",
+            name="valid_role",
         ),
         sa.CheckConstraint(
             "status IN ('pending', 'streaming', 'complete', "
             "'stopped', 'error', 'awaiting_approval')",
-            name="ck_messages_valid_status",
+            name="valid_status",
         ),
     )
     op.create_index("ix_messages_user_id", "messages", ["user_id"])
@@ -400,10 +403,8 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.func.now(),
         ),
-        sa.CheckConstraint(
-            "kind IN ('image', 'document', 'generated')", name="ck_files_valid_kind"
-        ),
-        sa.CheckConstraint("source IN ('upload', 'tool')", name="ck_files_valid_source"),
+        sa.CheckConstraint("kind IN ('image', 'document', 'generated')", name="valid_kind"),
+        sa.CheckConstraint("source IN ('upload', 'tool')", name="valid_source"),
     )
     op.create_index("ix_files_user_id", "files", ["user_id"])
     op.create_index("ix_files_user_created_at", "files", ["user_id", "created_at"])

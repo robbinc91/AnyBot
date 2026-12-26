@@ -10,6 +10,8 @@ from collections import defaultdict, deque
 
 import redis.asyncio as aioredis
 from fastapi import Request
+from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -174,3 +176,39 @@ async def enforce_auth_rate_limit(
             code="rate_limited",
             headers={"Retry-After": str(retry_after)},
         )
+
+
+_AUTH_RATE_LIMITED_PATHS: dict[str, str] = {
+    "/api/v1/auth/setup": "setup",
+    "/api/v1/auth/register": "register",
+    "/api/v1/auth/login": "login",
+}
+
+
+class AuthRateLimitMiddleware:
+    """Pure ASGI middleware that rate-limits auth POSTs before body/JSON/Pydantic parsing.
+
+    Using pure ASGI avoids BaseHTTPMiddleware task-group overhead on SSE streaming routes.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("method") == "POST":
+            path = str(scope.get("path", "")).rstrip("/")
+            endpoint = _AUTH_RATE_LIMITED_PATHS.get(path)
+            if endpoint is not None:
+                request = Request(scope, receive=receive)
+                try:
+                    await enforce_auth_rate_limit(request, endpoint, get_settings())
+                except AppError as exc:
+                    response = JSONResponse(
+                        status_code=exc.status_code,
+                        content={"detail": exc.detail, "code": exc.code},
+                        headers=exc.headers,
+                    )
+                    await response(scope, receive, send)
+                    return
+
+        await self.app(scope, receive, send)
