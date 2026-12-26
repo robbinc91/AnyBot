@@ -47,12 +47,7 @@ class BotsRepository {
           'provider_id': providerId,
           'model_id': modelId,
           'temperature': temperature,
-          'enabled_tools': {
-            'memory': enabledTools.memory,
-            'shell': enabledTools.shell,
-            'web_search': enabledTools.webSearch,
-            'mcp_server_ids': enabledTools.mcpServerIds,
-          },
+          'enabled_tools': enabledTools.toJson(),
           'execution_policy': executionPolicy,
         },
       );
@@ -98,13 +93,7 @@ class BotsRepository {
         else if (clearModelId)
           'model_id': null,
         'temperature': ?temperature,
-        if (enabledTools != null)
-          'enabled_tools': {
-            'memory': enabledTools.memory,
-            'shell': enabledTools.shell,
-            'web_search': enabledTools.webSearch,
-            'mcp_server_ids': enabledTools.mcpServerIds,
-          },
+        if (enabledTools != null) 'enabled_tools': enabledTools.toJson(),
         'execution_policy': ?executionPolicy,
       };
       final res = await _dio.patch<Map<String, dynamic>>(

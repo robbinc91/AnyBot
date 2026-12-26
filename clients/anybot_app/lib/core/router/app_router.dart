@@ -12,6 +12,7 @@ import '../../features/chat/chat_screen.dart';
 import '../../features/mcp/mcp_screen.dart';
 import '../../features/memories/memories_screen.dart';
 import '../../features/providers/providers_screen.dart';
+import '../../features/rooms/rooms_screen.dart';
 import '../../features/routines/routines_screen.dart';
 import '../../features/server_setup/server_setup_screen.dart';
 import '../../features/settings/settings_screen.dart';
@@ -111,6 +112,16 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/settings/change-password',
         builder: (_, _) => const ChangePasswordScreen(forced: false),
+      ),
+      GoRoute(
+        path: '/rooms',
+        builder: (_, _) => const RoomsScreen(),
+      ),
+      GoRoute(
+        path: '/rooms/:roomId',
+        builder: (_, state) => RoomsScreen(
+          initialRoomId: state.pathParameters['roomId'],
+        ),
       ),
       GoRoute(
         path: '/bots',

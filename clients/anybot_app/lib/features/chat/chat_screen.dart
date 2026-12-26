@@ -229,9 +229,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       itemCount: chat.messages.length,
                       itemBuilder: (context, index) {
                         final msg = chat.messages[index];
+                        final botMap = {for (final b in chat.bots) b.id: b};
                         return MessageBubble(
                           message: msg,
                           resolvingApprovalIds: chat.resolvingApprovalIds,
+                          delegationsById: chat.delegationsById,
+                          botMap: botMap,
                           onApproveTool: (id) => ref
                               .read(chatControllerProvider.notifier)
                               .resolveApproval(approvalId: id, approve: true),
@@ -239,6 +242,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               .read(chatControllerProvider.notifier)
                               .resolveApproval(approvalId: id, approve: false),
                           onDownloadFile: _downloadFile,
+                          onOpenConversation: (convId) => ref
+                              .read(chatControllerProvider.notifier)
+                              .selectConversation(convId),
                         );
                       },
                     ),

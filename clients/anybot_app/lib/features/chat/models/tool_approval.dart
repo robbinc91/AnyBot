@@ -11,6 +11,8 @@ class ToolApprovalModel {
     required this.expiresAt,
     this.resolvedAt,
     required this.createdAt,
+    this.botId,
+    this.botName,
   });
 
   final String id;
@@ -24,6 +26,8 @@ class ToolApprovalModel {
   final DateTime expiresAt;
   final DateTime? resolvedAt;
   final DateTime createdAt;
+  final String? botId;
+  final String? botName;
 
   bool get isPending => status == 'pending';
 
@@ -46,6 +50,8 @@ class ToolApprovalModel {
           : null,
       createdAt:
           DateTime.tryParse(json['created_at']?.toString() ?? '') ?? DateTime.now(),
+      botId: json['bot_id']?.toString(),
+      botName: json['bot_name']?.toString(),
     );
   }
 }

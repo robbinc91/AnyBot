@@ -41,6 +41,12 @@ List<_NavDestinationSpec> _buildDestinations({required bool isAdmin}) => [
         selectedIcon: Icons.chat_bubble,
       ),
       const _NavDestinationSpec(
+        route: '/rooms',
+        label: 'Rooms',
+        icon: Icons.groups_outlined,
+        selectedIcon: Icons.groups,
+      ),
+      const _NavDestinationSpec(
         route: '/bots',
         label: 'Bots',
         icon: Icons.smart_toy_outlined,

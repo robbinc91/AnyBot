@@ -61,6 +61,13 @@ class _QuickSwitchDialogState extends ConsumerState<QuickSwitchDialog> {
         onSelect: (ctx) => ctx.go('/chat'),
       ),
       _QuickItem(
+        label: 'Rooms',
+        subtitle: 'Multi-bot group chat rooms',
+        icon: Icons.groups_outlined,
+        group: 'Navigation',
+        onSelect: (ctx) => ctx.go('/rooms'),
+      ),
+      _QuickItem(
         label: 'Bots',
         subtitle: 'Custom bots, prompts, and tools',
         icon: Icons.smart_toy_outlined,

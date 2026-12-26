@@ -15,6 +15,13 @@ class ToolCallItem {
     this.durationMs,
     this.startedAt,
     this.finishedAt,
+    this.botId,
+    this.botName,
+    this.delegationId,
+    this.targetBotId,
+    this.targetBotName,
+    this.mode,
+    this.delegationStatus,
   });
 
   final String id;
@@ -30,12 +37,20 @@ class ToolCallItem {
   final int? durationMs;
   final String? startedAt;
   final String? finishedAt;
+  final String? botId;
+  final String? botName;
+  final String? delegationId;
+  final String? targetBotId;
+  final String? targetBotName;
+  final String? mode;
+  final String? delegationStatus;
 
   bool get isAwaitingApproval => status == 'awaiting_approval';
   bool get isRunning => status == 'running';
   bool get isDone => status == 'done';
   bool get isError => status == 'error';
   bool get isDenied => status == 'denied' || status == 'expired';
+  bool get isDelegation => name == 'delegate_to_bot' || name == 'message_bot';
 
   ToolCallItem copyWith({
     String? name,
@@ -50,6 +65,13 @@ class ToolCallItem {
     int? durationMs,
     String? startedAt,
     String? finishedAt,
+    String? botId,
+    String? botName,
+    String? delegationId,
+    String? targetBotId,
+    String? targetBotName,
+    String? mode,
+    String? delegationStatus,
   }) {
     return ToolCallItem(
       id: id,
@@ -65,6 +87,13 @@ class ToolCallItem {
       durationMs: durationMs ?? this.durationMs,
       startedAt: startedAt ?? this.startedAt,
       finishedAt: finishedAt ?? this.finishedAt,
+      botId: botId ?? this.botId,
+      botName: botName ?? this.botName,
+      delegationId: delegationId ?? this.delegationId,
+      targetBotId: targetBotId ?? this.targetBotId,
+      targetBotName: targetBotName ?? this.targetBotName,
+      mode: mode ?? this.mode,
+      delegationStatus: delegationStatus ?? this.delegationStatus,
     );
   }
 
@@ -83,6 +112,13 @@ class ToolCallItem {
       durationMs: (json['duration_ms'] as num?)?.toInt(),
       startedAt: json['started_at']?.toString(),
       finishedAt: json['finished_at']?.toString(),
+      botId: json['bot_id']?.toString(),
+      botName: json['bot_name']?.toString(),
+      delegationId: json['delegation_id']?.toString(),
+      targetBotId: json['target_bot_id']?.toString(),
+      targetBotName: json['target_bot_name']?.toString(),
+      mode: json['mode']?.toString(),
+      delegationStatus: json['delegation_status']?.toString(),
     );
   }
 }
@@ -98,6 +134,8 @@ class MessageModel {
     this.toolCalls = const [],
     this.providerId,
     this.modelId,
+    this.senderBotId,
+    this.senderBotName,
     this.usage,
     this.error,
     this.notice,
@@ -116,6 +154,8 @@ class MessageModel {
   final List<ToolCallItem> toolCalls;
   final String? providerId;
   final String? modelId;
+  final String? senderBotId;
+  final String? senderBotName;
   final Map<String, dynamic>? usage;
   final String? error;
   final String? notice;
@@ -136,6 +176,8 @@ class MessageModel {
     List<ToolCallItem>? toolCalls,
     String? providerId,
     String? modelId,
+    String? senderBotId,
+    String? senderBotName,
     Map<String, dynamic>? usage,
     String? error,
     bool clearError = false,
@@ -154,6 +196,8 @@ class MessageModel {
       toolCalls: toolCalls ?? this.toolCalls,
       providerId: providerId ?? this.providerId,
       modelId: modelId ?? this.modelId,
+      senderBotId: senderBotId ?? this.senderBotId,
+      senderBotName: senderBotName ?? this.senderBotName,
       usage: usage ?? this.usage,
       error: clearError ? null : (error ?? this.error),
       notice: notice ?? this.notice,
@@ -182,6 +226,9 @@ class MessageModel {
           : const [],
       providerId: json['provider_id']?.toString(),
       modelId: json['model_id']?.toString(),
+      senderBotId: json['sender_bot_id']?.toString() ?? json['bot_id']?.toString(),
+      senderBotName:
+          json['sender_bot_name']?.toString() ?? json['bot_name']?.toString(),
       usage: json['usage'] is Map
           ? Map<String, dynamic>.from(json['usage'] as Map)
           : null,

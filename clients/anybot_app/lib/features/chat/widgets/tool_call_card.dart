@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../rooms/utils/room_helpers.dart';
 import '../models/message.dart';
 
 /// Expandable live tool-call card with status badge, arguments, output,
@@ -14,6 +15,8 @@ class ToolCallCard extends StatefulWidget {
     this.onApprove,
     this.onDeny,
     this.onDownloadOutput,
+    this.callerBotName,
+    this.callerBotAccent,
   });
 
   final ToolCallItem toolCall;
@@ -21,6 +24,8 @@ class ToolCallCard extends StatefulWidget {
   final VoidCallback? onApprove;
   final VoidCallback? onDeny;
   final void Function(String fileId)? onDownloadOutput;
+  final String? callerBotName;
+  final BotAccent? callerBotAccent;
 
   @override
   State<ToolCallCard> createState() => _ToolCallCardState();
@@ -98,6 +103,30 @@ class _ToolCallCardState extends State<ToolCallCard> {
                 children: [
                   Icon(statusIcon, size: 16, color: statusColor),
                   const SizedBox(width: 8),
+                  if ((widget.callerBotName ?? tc.botName) != null &&
+                      (widget.callerBotName ?? tc.botName)!.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (widget.callerBotAccent?.primary ??
+                                scheme.primary)
+                            .withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        (widget.callerBotName ?? tc.botName)!,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: widget.callerBotAccent?.primary ??
+                              scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   Expanded(
                     child: Text(
                       tc.name,

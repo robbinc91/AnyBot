@@ -100,6 +100,7 @@ class _BotsScreenState extends ConsumerState<BotsScreen> {
         existing: existing,
         providers: _providers,
         mcpServers: _mcpServers,
+        allBots: _bots,
       ),
     );
     if (saved == true && mounted) {
@@ -398,6 +399,16 @@ class _BotsScreenState extends ConsumerState<BotsScreen> {
                                         visualDensity: VisualDensity.compact,
                                         label: Text('Web search'),
                                       ),
+                                    if (bot.enabledTools.delegation)
+                                      Chip(
+                                        key: Key('bot_collab_badge_${bot.id}'),
+                                        visualDensity: VisualDensity.compact,
+                                        avatar: const Icon(
+                                          Icons.swap_horiz,
+                                          size: 15,
+                                        ),
+                                        label: const Text('Collaboration'),
+                                      ),
                                     if (mcpCount > 0)
                                       Chip(
                                         visualDensity: VisualDensity.compact,
@@ -422,11 +433,13 @@ class _BotEditorDialog extends ConsumerStatefulWidget {
     this.existing,
     required this.providers,
     required this.mcpServers,
+    this.allBots = const [],
   });
 
   final BotModel? existing;
   final List<ProviderModel> providers;
   final List<McpServerModel> mcpServers;
+  final List<BotModel> allBots;
 
   @override
   ConsumerState<_BotEditorDialog> createState() => _BotEditorDialogState();
@@ -445,6 +458,8 @@ class _BotEditorDialogState extends ConsumerState<_BotEditorDialog> {
   bool _toolMemory = false;
   bool _toolShell = false;
   bool _toolWebSearch = false;
+  bool _toolDelegation = false;
+  late Set<String> _delegationAllowedBotIds;
   String _executionPolicy = 'safe_reads_auto';
   late Set<String> _mcpIds;
   List<ModelInfo> _models = const [];
@@ -466,6 +481,10 @@ class _BotEditorDialogState extends ConsumerState<_BotEditorDialog> {
     _toolMemory = e?.enabledTools.memory ?? false;
     _toolShell = e?.enabledTools.shell ?? false;
     _toolWebSearch = e?.enabledTools.webSearch ?? false;
+    _toolDelegation = e?.enabledTools.delegation ?? false;
+    _delegationAllowedBotIds = {
+      ...(e?.enabledTools.delegationAllowedBotIds ?? const []),
+    }..remove(e?.id);
     _executionPolicy = e?.executionPolicy ?? 'safe_reads_auto';
     _mcpIds = {...(e?.enabledTools.mcpServerIds ?? const [])};
     if (_providerId != null) {
@@ -501,11 +520,17 @@ class _BotEditorDialogState extends ConsumerState<_BotEditorDialog> {
       _saving = true;
       _error = null;
     });
+    final selfId = widget.existing?.id;
+    final allowedIds = _delegationAllowedBotIds
+        .where((id) => id != selfId)
+        .toList();
     final tools = EnabledToolsModel(
       memory: _toolMemory,
       shell: _toolShell,
       webSearch: _toolWebSearch,
       mcpServerIds: _mcpIds.toList(),
+      delegation: _toolDelegation,
+      delegationAllowedBotIds: _toolDelegation ? allowedIds : const [],
     );
     final repo = ref.read(botsRepositoryProvider);
     final modelText = _modelCtrl.text.trim();
@@ -714,6 +739,91 @@ class _BotEditorDialogState extends ConsumerState<_BotEditorDialog> {
                   value: _toolWebSearch,
                   onChanged: (v) => setState(() => _toolWebSearch = v),
                 ),
+                SwitchListTile(
+                  key: const Key('bot_delegation_switch'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Bot-to-Bot Collaboration'),
+                  subtitle: const Text(
+                    'Allow this bot to delegate tasks to your other bots.',
+                  ),
+                  value: _toolDelegation,
+                  onChanged: (v) => setState(() => _toolDelegation = v),
+                ),
+                if (_toolDelegation) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12, bottom: 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Allowed target bots (optional)',
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _delegationAllowedBotIds.isEmpty
+                              ? 'Empty allowlist: can delegate to all your other bots.'
+                              : 'Restricted to ${_delegationAllowedBotIds.length} selected bot(s).',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                        const SizedBox(height: 4),
+                        Builder(
+                          builder: (context) {
+                            final candidates = widget.allBots
+                                .where((b) => b.id != widget.existing?.id)
+                                .toList();
+                            if (candidates.isEmpty) {
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Text(
+                                  'Create another bot to configure an allowlist.',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
+                              );
+                            }
+                            return Column(
+                              children: [
+                                for (final bot in candidates)
+                                  CheckboxListTile(
+                                    key: Key('delegation_allow_${bot.id}'),
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    value: _delegationAllowedBotIds
+                                        .contains(bot.id),
+                                    title: Text(bot.name),
+                                    subtitle: bot.description != null &&
+                                            bot.description!.isNotEmpty
+                                        ? Text(
+                                            bot.description!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          )
+                                        : null,
+                                    onChanged: (checked) {
+                                      setState(() {
+                                        if (checked == true) {
+                                          _delegationAllowedBotIds.add(bot.id);
+                                        } else {
+                                          _delegationAllowedBotIds
+                                              .remove(bot.id);
+                                        }
+                                      });
+                                    },
+                                  ),
+                              ],
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   key: const Key('bot_execution_policy_dropdown'),
