@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Milestone 1 COMPLETE (QA PASS, signed off) — ready for Milestone 2 (Agentic Capabilities)
+**Current Phase:** Milestone 2 COMPLETE (QA PASS, signed off, tagged `v0.2.0-m2`) — ready to push to GitHub and start Milestone 3 (Native Clients)
 **Last Updated:** 2026-12-26
 
 ## Completed
@@ -21,24 +21,21 @@
 
 Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented contract) in parallel; T1-BE-2 after T1-BE-1; QA writes the test plan in parallel and executes once features are merged.
 
-## Milestone 2 — Agentic Capabilities: Planned Tasks
+## Milestone 2 — Agentic Capabilities: Tasks
 
-| Task ID | Owner | Scope / ACs |
-| :--- | :--- | :--- |
-| M2-BE-1 Memory | Backend Engineer | `memories` table (pgvector + full-text), `memory_save`/`memory_search`/`memory_delete`, auto-injection with budget, memory API. AC-7.1–7.4 |
-| M2-DEVOPS-1 / M2-BE-2 Sandbox & Tools | DevOps Engineer + Backend Engineer | Sandbox image, restricted socket proxy, per-user non-root sandbox runner, `shell_exec`/`file_read`/`file_write`/`file_list`, approval policies + approve/deny flow, output capture/truncation. AC-8.1–8.5 |
-| M2-BE-3 Web Search/Fetch | Backend Engineer | `web_search` (optional SearXNG profile, Brave/Tavily/Serper), `web_fetch` with SSRF protection, citations. AC-9.1–9.3 |
-| M2-BE-4 Routines | Backend Engineer | Routines CRUD, scheduler with advisory locks, run history, restart persistence. AC-10.1–10.4 |
-| M2-BE-5 MCP | Backend Engineer | MCP server registration (HTTP/SSE, Admin-gated stdio), encrypted secrets, tool discovery/cache, invocation, failure isolation. AC-11.1–11.4 |
-| M2-FE-1 Agentic UI | Frontend Engineer | Memory management view, approval cards, routines UI, MCP settings, tool-call cards wired to live tool events. AC-7.4, AC-8.4, AC-10.1, AC-11.2 |
-| M2-QA-1 M2 Verification | QA Engineer | M2 test plan and verification against AC-7.1–11.4, incl. sandbox isolation and SSRF tests. |
+| Task ID | Branch | Owner | Scope / ACs | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| M2-DEVOPS-1 | `devops/m2-sandbox-and-search` | DevOps Engineer | Hardened `anybot-sandbox` image (`10002:10001`), restricted `docker-proxy`, `workspaces-init` ACLs, `--profile search` SearXNG, `SANDBOX_MEMORY_MB` fix (`BUG-M2-004`). | Done (merged `bc4785d`, `a609f03`) |
+| M2-BE-1 & M2-BE-2 & Sandbox | `backend/m2-*` | Backend Engineer | Alembic `0002`–`0003`, 5-adapter tool loop, persistent memory (PG FTS + pgvector), hardened Docker sandbox runner, approvals, `web_search` + SSRF-safe `web_fetch`, routines scheduler + bot tools, MCP HTTP/SSE + sandboxed Admin `stdio`, QA fixes (`BUG-M2-001`–`003`, `OBS-M2-01`). AC-7.1–11.4 | Done (merged `7b859d2`, `c182ac2`, `aeb8750`, `8603d73`) |
+| M2-FE-1 | `frontend/m2-agentic-ui` | Frontend Engineer | `/memories`, `/routines`, `/mcp`, live SSE tool-call & Approve/Deny cards with output download, bot tool/policy controls, Admin M2 settings. AC-7.4, AC-8.4, AC-10.1, AC-11.2 | Done (merged `e74042c`) |
+| M2-QA-1 | `qa/m2-test-plan`, `qa/m2-test-suite`, `qa/m2-reverify` | QA Engineer | 285-case M2 test plan (`docs/test-plan-m2.md`), live Postgres 16 Compose + sandbox/SSRF/MCP/E2E suite (`docs/qa-report-m2.md`), M1 regression gate. | Done — PASS (merged `ad3d9c8`, `23716c2`, `9b2c3c4`) |
 
 ## Milestone 3 — Native Clients (P1): Planned
 - Flutter Android app (APK), then Windows desktop (MSIX/EXE), same `/api/v1` contract. AC-12.1–12.3
 
 ## Milestones
 - **Milestone 1 (P0):** Core Platform & PWA MVP (Auth, Multi-user, Cloud+Local LLMs, Custom Bots, Streaming Chat, File Uploads, Docker, PWA) — **DONE (QA PASS, 2026-12-26)**
-- **Milestone 2 (P0):** Agentic Capabilities (Persistent Memory, Sandboxed Shell/Tools, Web Search/Fetch, Scheduled Routines, MCP Integrations)
+- **Milestone 2 (P0):** Agentic Capabilities (Persistent Memory, Sandboxed Shell/Tools, Web Search/Fetch, Scheduled Routines, MCP Integrations) — **DONE (QA PASS, 2026-12-26, `v0.2.0-m2`)**
 - **Milestone 3 (P1):** Native Clients (Android first, then Windows Desktop)
 
 ## Notes
@@ -51,3 +48,5 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 - 2026-12-26: QA M1 re-verification **PASS** (`56c3cde`, `docs/qa-report-m1.md`): clean Postgres 16 Docker Compose startup, 36/36 backend pytest, 48/48 frontend vitest, 15/15 live API/security tests, 18/18 Playwright E2E/PWA tests; all 6 bugs (`BUG-001`–`BUG-006`) verified fixed. Tagged `v0.1.0-m1`.
 - 2026-12-26: Milestone 2 implementation merged to `main`: `M2-QA-1` Phase 1 (`ad3d9c8`, 285-case test plan + §14 rulings), `M2-FE-1` (`e74042c`, 58/58 vitest), `M2-DEVOPS-1` (`bc4785d`, `anybot-sandbox` + restricted `docker-proxy` + SearXNG), `M2-BE-1` (`7b859d2`, schema/5-adapter tool loop/memory/approvals/web), and `M2-BE-2` (`c182ac2`, routines + MCP + FE enum alignment; 78/78 pytest + ruff clean). Only `backend/app/services/sandbox.py` remains pending user go-ahead after Auto-review card expiry, then M2 QA Phase 2 runs.
 - 2026-12-26: Merged `backend/m2-sandbox` (`aeb8750`, `sandbox.py` + 11 tests; 89/89 pytest + ruff clean) into `main`. All Milestone 2 implementation is now on `main`; kicking off `M2-QA-1` Phase 2 full-stack verification.
+- 2026-12-26: QA M2 initial run (`23716c2`) found 4 blockers (`BUG-M2-001`–`004`) + 1 observation (`OBS-M2-01`); fixed by DevOps (`a609f03`) and Backend (`8603d73`) and merged to `main` (`7173b20`).
+- 2026-12-26: QA M2 re-verification **PASS** (`9b2c3c4`, `docs/qa-report-m2.md`): 98/98 backend pytest + ruff clean, 58/58 frontend vitest + build clean, L1 clean Postgres 16 Docker Compose & sandbox hardening PASS, L2 11/11 live API/tool/security PASS, L3 8/8 Playwright E2E PASS, L4 33/33 M1 regression gate PASS; 0 open blockers. Tagged `v0.2.0-m2`.
