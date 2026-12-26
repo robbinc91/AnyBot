@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Milestone 3 COMPLETE (QA PASS, signed off, tagged `v0.3.0-m3`) — awaiting push approval & starting Milestone 4 (Multi-Bot Collaboration)
+**Current Phase:** Milestone 4 IN PROGRESS (Multi-Bot Collaboration: 1:1 Bot Delegation + Multi-Bot Group Rooms across Backend, PWA & Flutter)
 **Last Updated:** 2026-12-26
 
 ## Completed
@@ -41,8 +41,15 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 | M3-FE-2 | `frontend/m3-flutter-parity-windows` | Frontend Engineer | Full M1+M2 management screens (Bots, Providers + Test Connection, Memories, Routines + run history, MCP, Admin panel) + Windows desktop adaptive multi-pane layout, drag-and-drop, keyboard shortcuts, and Windows packaging config. AC-12.6, AC-12.9–12.10, AC-12.13–12.14 | Done (merged `c985d56`, 38/38 tests, APK built) |
 | M3-QA-1 | `qa/m3-test-plan`, `qa/m3-test-suite` | QA Engineer | M3 test plan (`docs/test-plan-m3.md`) mapped to `AC-12.1`–`AC-12.14`, Flutter unit/widget/integration tests against live Docker Compose backend, Android APK build & verification, Windows CI workflow review, final M3 pass/fail verdict. | Done — PASS (merged `adfbe2f`, `c509d1e`; 0 blockers) |
 
-## Milestone 4 — Multi-Bot Collaboration (P1): Queued Next
-- Direct 1:1 bot-to-bot messaging/delegation tool + multi-bot group chat rooms with strict per-user tenant isolation (detailed `AC-13.x` to be finalized before M4 kickoff).
+## Milestone 4 — Multi-Bot Collaboration (P1): Tasks
+
+| Task ID | Branch | Owner | Scope / ACs | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| M4-PM-1 | `pm/m4-requirements` | Product Manager | Detailed Milestone 4 requirements (`AC-13.1`–`AC-13.13`) in `docs/requirements.md` §4.13. | Done (merged) |
+| M4-BE-1 | `backend/m4-multibot` | Backend Engineer | Alembic `0004`, `bot_delegations`, `conversation_participants`, `delegate_to_bot` + `list_collaborator_bots` with depth/cycle/timeout/approval guardrails, `/api/v1/rooms/*` CRUD + mention/round-robin/coordinator orchestrator + Redis Stop + attributed SSE, unit & integration tests. AC-13.1–13.10 | In Progress |
+| M4-FE-1 | `frontend/m4-pwa-multibot` | Frontend Engineer | PWA (`frontend/`): Rooms CRUD/participants/routing UI, `@` mention autocomplete, bot-attributed streaming bubbles, Stop, room files/approvals, expandable delegation cards, Bot editor delegation settings, Vitest tests. AC-13.11 | In Progress |
+| M4-FE-2 | `frontend/m4-flutter-multibot` | Frontend Engineer | Flutter (`clients/anybot_app/` — Android & Windows): Rooms CRUD/settings, `@` mention picker, bot-attributed streaming & re-attach, Stop, room files/approvals, delegation cards, Bot editor delegation settings, Flutter tests + release APK. AC-13.12 | Pending (after M4-FE-1) |
+| M4-QA-1 | `qa/m4-test-plan`, `qa/m4-test-suite` | QA Engineer | M4 test plan (`docs/test-plan-m4.md`) mapped to `AC-13.1`–`AC-13.13`, full-stack Postgres 16 + PWA + Flutter verification & M1–M3 regression gate. AC-13.13 | Phase 1 Starting |
 
 ## Milestones
 - **Milestone 1 (P0):** Core Platform & PWA MVP (Auth, Multi-user, Cloud+Local LLMs, Custom Bots, Streaming Chat, File Uploads, Docker, PWA) — **DONE (QA PASS, 2026-12-26)**

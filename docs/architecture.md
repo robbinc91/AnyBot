@@ -785,3 +785,63 @@ Decided by the Tech Lead after QA's M3 test-plan review (`docs/test-plan-m3.md` 
 19. **Authenticated file downloads:** Download via authenticated HTTP (`Authorization: Bearer`) calling `GET /api/v1/files/{id}/content?download=true`; save locally and open/share on Android, or save via file dialog / Downloads on Windows.
 20. **Settings / Profile:** Include a Settings screen with theme selector, voluntary password change (`POST /api/v1/auth/change-password`), current server URL, Logout, and Switch Server.
 21. **Mid-session Admin demotion:** On `403` from `/api/v1/admin/*`, refresh `/api/v1/auth/me`, hide the Admin nav item, show a permission notice, and redirect to `/chat`.
+---
+
+## 16. Milestone 4 — Multi-Bot Collaboration Architecture & Rulings
+
+Adds (1) direct 1:1 bot-to-bot messaging/delegation (`delegate_to_bot`) and (2) multi-bot group chat rooms with strict per-user tenant isolation, loop/depth/turn guardrails, and full parity across Backend, PWA (`frontend/`), and Flutter (`clients/anybot_app/`).
+
+### 16.1 Schema & Alembic Migration (`0004_m4_multibot.py`)
+1. **Bot Collaboration Settings (`bots.enabled_tools` JSONB):**
+   - Extend `EnabledTools` with `delegation: bool = False` and `delegation_allowed_bot_ids: list[UUID] = []` (empty = any other bot owned by the same user; non-empty = restricted to listed bots owned by the same user; server rejects cross-user IDs and self-IDs).
+2. **`bot_delegations` table (`AC-13.4`):**
+   - Columns: `id` (UUID PK), `user_id` (FK `users.id` ON DELETE CASCADE, indexed), `parent_conversation_id` (FK `conversations.id` ON DELETE SET NULL, nullable), `parent_message_id` (FK `messages.id` ON DELETE SET NULL, nullable), `caller_bot_id` (FK `bots.id` ON DELETE SET NULL, nullable), `target_bot_id` (FK `bots.id` ON DELETE SET NULL, nullable), `target_conversation_id` (FK `conversations.id` ON DELETE SET NULL, nullable), `depth` (`int`, `>= 1`), `mode` (`sync` | `async`), `task` (`text`), `context` (`text`, nullable), `status` (`queued` | `running` | `completed` | `failed` | `timed_out`), `response_text` (`text`, nullable), `error` (`text`, nullable), `duration_ms` (`int`, nullable), `created_at`, `completed_at`.
+3. **Group Rooms on `conversations` + `conversation_participants`:**
+   - Extend `conversations` with:
+     - `kind`: `VARCHAR(16) NOT NULL DEFAULT 'direct'` (`'direct'` | `'room'`). All existing 1:1 conversations remain `'direct'`.
+     - `room_instructions`: `TEXT NULL`.
+     - `routing_mode`: `VARCHAR(24) NOT NULL DEFAULT 'round_robin'` (`'round_robin'` | `'coordinator'`).
+     - `coordinator_bot_id`: `UUID NULL FK bots.id ON DELETE SET NULL`.
+     - `max_bot_turns`: `INTEGER NOT NULL DEFAULT 5` (clamped `1..10`, hard ceiling `10`).
+     - `bot_id` is nullable for `kind = 'room'`.
+   - New table `conversation_participants`: `id` (UUID PK), `conversation_id` (FK `conversations.id` ON DELETE CASCADE), `bot_id` (FK `bots.id` ON DELETE CASCADE), `position` (`int`), `created_at`, `UNIQUE(conversation_id, bot_id)`.
+   - Extend `messages` with `sender_bot_id` (`UUID NULL FK bots.id ON DELETE SET NULL`) and `sender_bot_name` (`VARCHAR(120) NULL` snapshot).
+   - Extend `tool_approvals` with `bot_id` (`UUID NULL FK bots.id ON DELETE SET NULL`) and `bot_name` (`VARCHAR(120) NULL`).
+
+### 16.2 Bot-to-Bot Delegation Tool (`AC-13.1`–`AC-13.5`)
+- When `bot.enabled_tools.delegation == True`, register two built-in tools:
+  - `list_collaborator_bots()`: returns `[{id, name, description}]` strictly filtered to `user_id == caller.user_id`, `id != caller.id`, and `delegation_allowed_bot_ids` (if non-empty).
+  - `delegate_to_bot(target_bot: str, task: str, context?: str, mode?: "sync" | "async")` (default `mode = "sync"`).
+- **Isolation & Guardrails:**
+  - Resolve `target_bot` by UUID or case-insensitive exact name strictly within `user_id == caller.user_id`. Reject self-delegation, other-user bots, and non-allowlisted bots with a structured error (`{"error": "delegation_forbidden", ...}`).
+  - Configurable settings in `app/core/config.py`: `DELEGATION_MAX_DEPTH = 3`, `DELEGATION_TIMEOUT_SECONDS = 120`.
+  - Track active call chain `chain: list[UUID]` in execution context: reject `depth > DELEGATION_MAX_DEPTH` (`max_depth_exceeded`) and `target_bot.id in chain` (`delegation_cycle_detected`).
+  - Wrap `sync` execution in `asyncio.wait_for(..., timeout=DELEGATION_TIMEOUT_SECONDS)`; timeouts mark `bot_delegations.status = 'timed_out'` and return a structured error without crashing the parent run.
+- **Execution & Approvals:**
+  - `sync`: runs target bot with its own system prompt, provider/model, memories, tools, and MCP servers; returns `{"delegation_id", "target_bot_id", "target_bot_name", "status": "completed", "reply"}`. If the target bot invokes an approval-gated tool in an interactive chat, create a `ToolApproval` on `parent_conversation_id` attributed to `target_bot`, emit `tool_approval_required` on the parent SSE stream, and pause until Approved/Denied/TTL timeout (never bypassing approval gates).
+  - `async`: creates or appends to a target-bot direct conversation with the handoff task, launches a background task with the delegation chain, and returns `{"delegation_id", "target_bot_id", "target_bot_name", "target_conversation_id", "status": "queued"}`. Headless/async runs deny approval-gated tools immediately per §14 #4.
+
+### 16.3 Group Room REST & SSE Contract (`AC-13.6`–`AC-13.10`)
+- **REST Endpoints (bare JSON arrays on list endpoints, strict `user_id` ownership):**
+  - `GET /api/v1/rooms` -> `list[RoomOut]`
+  - `POST /api/v1/rooms` (`title`, `bot_ids` `min_length=2`, optional `room_instructions`, `routing_mode`, `coordinator_bot_id`, `max_bot_turns` `1..10`) -> `RoomOut`
+  - `GET /api/v1/rooms/{room_id}` -> `RoomOut`
+  - `PATCH /api/v1/rooms/{room_id}` -> `RoomOut`
+  - `DELETE /api/v1/rooms/{room_id}` -> `204`
+  - `POST /api/v1/rooms/{room_id}/participants` (`{"bot_id": "..."}`) -> `RoomOut`
+  - `DELETE /api/v1/rooms/{room_id}/participants/{bot_id}` -> `RoomOut` (rejects with `422` if fewer than 2 participants would remain)
+  - `GET /api/v1/rooms/{room_id}/messages` -> `list[MessageOut]` (each `MessageOut` includes `sender_bot_id` and `sender_bot_name`)
+  - `POST /api/v1/rooms/{room_id}/messages` -> `text/event-stream` (multi-bot attributed SSE stream; accepts `content` and optional `file_ids`)
+  - `GET /api/v1/rooms/{room_id}/stream?after_seq=...` -> `text/event-stream` (re-attach active room run)
+  - `POST /api/v1/rooms/{room_id}/stop` -> `StopGenerationOut` (sets Redis `room:stop:{room_id}` flag + stops active bot stream + cancels queued turns)
+  - `GET /api/v1/conversations/{conversation_id}/delegations` -> `list[DelegationOut]`
+- **Turn Routing & Loop Prevention:**
+  - `@BotName` parser: case-insensitive longest-match against current room participant names (supporting multi-word names and optional quotes like `@"Backend Engineer"`).
+  - If user message mentions `>= 1` valid participant(s): queue those participants in mention order (deduped).
+  - Otherwise: `round_robin` queues all participants in `position` order; `coordinator` queues `[coordinator_bot]` (falling back to first participant if coordinator is absent).
+  - After a bot finishes a turn, any `@BotName` mention of another participant (not itself) in its reply enqueues that bot if `turns_executed < room.max_bot_turns` (hard ceiling `10`).
+  - `POST /api/v1/rooms/{room_id}/stop` immediately stops the active bot and halts all remaining queued turns.
+- **Room SSE Events:**
+  - `turn_start` (`{bot_id, bot_name, avatar_icon, turn_index, max_turns}`)
+  - `message_start`, `token`, `tool_call_start`, `tool_approval_required`, `tool_call_result`, `message_end`, `notice`, `error` — all carry `bot_id` and `bot_name` (and `delegate_to_bot` tool events include `delegation_id`, `target_bot_id`, `target_bot_name`, `mode`).
+  - `room_run_end` (`{room_id, turns_executed, stopped, status}`).
