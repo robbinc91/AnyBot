@@ -218,6 +218,24 @@ async def rotate_refresh_token(
         await db.commit()
         raise AppError(401, "Account is inactive or unavailable.", "account_disabled")
 
+    # Atomically claim the refresh token so concurrent requests cannot double-rotate it.
+    claim_res = await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == token_row.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    if claim_res.rowcount != 1:
+        await db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.family_id == token_row.family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        await db.commit()
+        raise AppError(401, "Refresh token has been revoked.", "refresh_token_reused")
+
     access_token, new_raw_refresh, expires_in, new_row = await issue_token_pair(
         db,
         user,
@@ -225,8 +243,9 @@ async def rotate_refresh_token(
         user_agent=user_agent,
         family_id=token_row.family_id,
     )
-    token_row.revoked_at = now
-    token_row.replaced_by = new_row.id
+    await db.execute(
+        update(RefreshToken).where(RefreshToken.id == token_row.id).values(replaced_by=new_row.id)
+    )
     await db.commit()
     await db.refresh(user)
     return user, access_token, new_raw_refresh, expires_in

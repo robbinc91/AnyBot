@@ -13,6 +13,7 @@ from app.core.config import get_settings, validate_security_settings
 from app.core.errors import register_exception_handlers
 from app.core.rate_limit import close_redis_client
 from app.db.session import dispose_engine, get_session_factory
+from app.services.chat import wait_for_all_streams
 from app.services.users import seed_initial_admin
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -35,6 +36,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
     yield
 
+    await wait_for_all_streams()
     await close_redis_client()
     await dispose_engine()
 

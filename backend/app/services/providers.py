@@ -444,3 +444,25 @@ async def list_provider_models(
             models_out,
         )
     return models_out, False
+
+
+async def create_adapter_for_provider(
+    db: AsyncSession,
+    *,
+    provider: LLMProvider,
+    user: User,
+    settings: Settings,
+):
+    """Build an authenticated LLM adapter for a saved provider (decrypts key just-in-time)."""
+    api_key = _decrypt_provider_key(provider, settings)
+    is_server = provider.owner_user_id is None
+    allow_private = await _allow_private_for(db, user=user, is_server_provider=is_server)
+    return build_adapter(
+        provider_type=provider.type,
+        base_url=provider.base_url,
+        api_key=api_key,
+        extra_config=provider.extra_config or {},
+        timeout=settings.provider_timeout_seconds,
+        allow_private=allow_private,
+        transport=_transport_override,
+    )
