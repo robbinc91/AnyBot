@@ -548,9 +548,7 @@ async def test_sync_delegation_approval_surfaces_and_pauses_timer(
         if "You are Beta specialist." in sys_txt:
             beta_step += 1
             if beta_step == 1:
-                return _openai_tool_call_sse(
-                    "sh_1", "shell_exec", {"command": "echo hi-from-beta"}
-                )
+                return _openai_tool_call_sse("sh_1", "shell_exec", {"command": "echo hi-from-beta"})
             return _openai_text_sse("Shell ran cleanly.")
         alpha_step += 1
         if alpha_step == 1:
@@ -656,10 +654,14 @@ async def test_stop_cancels_sync_delegation_and_denies_pending_approval(
     assert audit[0]["status"] == "cancelled"
 
     apps = (
-        await db_session.execute(
-            select(ToolApproval).where(ToolApproval.conversation_id == uuid.UUID(conv["id"]))
+        (
+            await db_session.execute(
+                select(ToolApproval).where(ToolApproval.conversation_id == uuid.UUID(conv["id"]))
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     assert len(apps) == 1
     assert apps[0].status == "denied"
 

@@ -9,9 +9,11 @@ from typing import Any
 import httpx
 from httpx import AsyncClient
 
+from app.core.config import get_settings
+from app.core.rate_limit import get_redis_client
 from app.schemas.conversations import RoomParticipantOut
 from app.services.providers import set_transport_override
-from app.services.rooms import parse_bot_mentions, wait_for_all_room_runs
+from app.services.rooms import parse_bot_mentions, room_events_redis_key, wait_for_all_room_runs
 from tests.conftest import create_and_login_user, setup_admin
 
 
@@ -224,9 +226,7 @@ async def test_room_crud_invariants_tenant_isolation_and_legacy_conversations(cl
 
     default_convs = (await client.get("/api/v1/conversations", headers=admin_headers)).json()
     assert all(c["id"] != room["id"] for c in default_convs)
-    room_convs = (
-        await client.get("/api/v1/conversations?kind=room", headers=admin_headers)
-    ).json()
+    room_convs = (await client.get("/api/v1/conversations?kind=room", headers=admin_headers)).json()
     assert [c["id"] for c in room_convs] == [room["id"]]
 
     bad_send = await client.post(
@@ -522,3 +522,110 @@ async def test_room_files_and_bot_attributed_tool_approval(client: AsyncClient):
 
     msgs = (await client.get(f"/api/v1/rooms/{room['id']}/messages", headers=admin_headers)).json()
     assert msgs[0]["files"][0]["id"] == file_id
+
+
+async def test_room_message_start_carries_persisted_user_message_id(client: AsyncClient):
+    """BUG-M4-02 regression: message_start.user_message_id is the persisted user message."""
+    admin_headers, _, prov_id, alpha, beta, _ = await _setup_room_fixture(client)
+    room = (
+        await client.post(
+            "/api/v1/rooms",
+            headers=admin_headers,
+            json={
+                "title": "SSE IDs",
+                "bot_ids": [alpha["id"], beta["id"]],
+                "routing_mode": "round_robin",
+                "max_bot_turns": 2,
+            },
+        )
+    ).json()
+
+    set_transport_override(_make_mock_llm(lambda _b: _openai_text_sse("Bot reply.")))
+
+    async def _persisted_ids() -> tuple[list[str], set[str]]:
+        msgs = (
+            await client.get(f"/api/v1/rooms/{room['id']}/messages", headers=admin_headers)
+        ).json()
+        users = [m["id"] for m in msgs if m["role"] == "user"]
+        assistants = {m["id"] for m in msgs if m["role"] == "assistant"}
+        return users, assistants
+
+    def _assert_starts(
+        events: list[tuple[int | None, str, dict[str, Any]]],
+        expected_user_id: str,
+        assistant_ids: set[str],
+        *,
+        min_starts: int,
+    ) -> None:
+        starts = [d for _, e, d in events if e == "message_start"]
+        assert len(starts) >= min_starts
+        for start in starts:
+            assert start["user_message_id"] == expected_user_id
+            assert start["user_message_id"] != start["message_id"]
+            assert start["message_id"] in assistant_ids
+
+    # Initial user message: round robin runs two bot turns (initial + follow-up).
+    r1 = await client.post(
+        f"/api/v1/rooms/{room['id']}/messages",
+        headers=admin_headers,
+        json={"content": "Hello room"},
+    )
+    assert r1.status_code == 200
+    await wait_for_all_room_runs()
+    users, assistants = await _persisted_ids()
+    assert len(users) == 1
+    _assert_starts(_parse_sse(r1.text), users[0], assistants, min_starts=2)
+
+    # Second user message in the same room must reference the new user message only.
+    r2 = await client.post(
+        f"/api/v1/rooms/{room['id']}/messages",
+        headers=admin_headers,
+        json={"content": "Second message @Alpha"},
+    )
+    assert r2.status_code == 200
+    await wait_for_all_room_runs()
+    users2, assistants2 = await _persisted_ids()
+    assert len(users2) == 2 and users2[1] != users[0]
+    _assert_starts(_parse_sse(r2.text), users2[-1], assistants2, min_starts=1)
+
+    # Redis replay of the finished run keeps the same IDs.
+    redis_replay = await client.get(
+        f"/api/v1/rooms/{room['id']}/stream?after_seq=0", headers=admin_headers
+    )
+    assert redis_replay.status_code == 200
+    redis_evs = _parse_sse(redis_replay.text)
+    assert any(e == "turn_start" for _, e, _ in redis_evs)
+    _assert_starts(redis_evs, users2[-1], assistants2, min_starts=1)
+
+    # DB fallback replay (Redis event log expired/cleared) also carries user_message_id.
+    redis = await get_redis_client(get_settings())
+    await redis.delete(room_events_redis_key(uuid.UUID(room["id"])))
+    db_replay = await client.get(f"/api/v1/rooms/{room['id']}/stream", headers=admin_headers)
+    assert db_replay.status_code == 200
+    db_evs = _parse_sse(db_replay.text)
+    db_starts = [d for _, e, d in db_evs if e == "message_start"]
+    assert db_starts
+    assert not any(e == "turn_start" for _, e, _ in db_evs)
+    user_seq_ids = set(users2)
+    for start in db_starts:
+        assert start["user_message_id"] in user_seq_ids
+        assert start["user_message_id"] != start["message_id"]
+    assert db_starts[-1]["user_message_id"] == users2[-1]
+
+    # Error-path message_start (no provider configured) also carries the user message ID.
+    dis = await client.patch(
+        f"/api/v1/providers/{prov_id}", headers=admin_headers, json={"is_enabled": False}
+    )
+    assert dis.status_code == 200, dis.text
+    r3 = await client.post(
+        f"/api/v1/rooms/{room['id']}/messages",
+        headers=admin_headers,
+        json={"content": "No provider now"},
+    )
+    assert r3.status_code == 200
+    await wait_for_all_room_runs()
+    users3, assistants3 = await _persisted_ids()
+    assert len(users3) == 3
+    evs3 = _parse_sse(r3.text)
+    assert any(e == "error" and d.get("code") == "no_provider_configured" for _, e, d in evs3)
+    _assert_starts(evs3, users3[-1], assistants3, min_starts=1)
