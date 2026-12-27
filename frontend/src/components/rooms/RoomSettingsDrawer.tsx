@@ -1,16 +1,17 @@
 import type { FormEvent } from 'react'
 import { useMemo, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Crown, Plus, Trash2, UserMinus, Users, X } from 'lucide-react'
-import { roomsApi } from '../../api/endpoints'
-import type { Bot, Room, RoomRoutingMode } from '../../types/api'
-import { getBotAccent, resolveParticipant } from '../../lib/rooms'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Crown, GitBranch, Pencil, Plus, Trash2, UserMinus, Users, X } from 'lucide-react'
+import { roomsApi, workflowsApi } from '../../api/endpoints'
+import type { Bot, Room, Workflow } from '../../types/api'
+import { getBotAccent, getRoomLeaderBotId, resolveParticipant } from '../../lib/rooms'
 import { useUiStore } from '../../stores/uiStore'
 import { BotAvatar } from '../common/BotAvatar'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { FieldError, Input, Label, Select, Textarea } from '../ui/Input'
 import { Modal } from '../ui/Modal'
+import { WorkflowModal } from './WorkflowModal'
 
 export interface RoomSettingsDrawerProps {
   room: Room
@@ -28,15 +29,25 @@ export function RoomSettingsDrawer({
   const queryClient = useQueryClient()
   const pushToast = useUiStore((s) => s.pushToast)
 
+  const currentLeaderId = getRoomLeaderBotId(room) ?? ''
+
   const [title, setTitle] = useState(room.title)
   const [instructions, setInstructions] = useState(room.room_instructions ?? '')
-  const [routingMode, setRoutingMode] = useState<RoomRoutingMode>(room.routing_mode)
-  const [coordinatorBotId, setCoordinatorBotId] = useState(room.coordinator_bot_id ?? '')
-  const [maxBotTurns, setMaxBotTurns] = useState(room.max_bot_turns)
+  const [leaderBotId, setLeaderBotId] = useState(currentLeaderId)
+  const [workflowMaxTurns, setWorkflowMaxTurns] = useState(room.workflow_max_turns ?? 20)
   const [botToAdd, setBotToAdd] = useState('')
   const [settingsError, setSettingsError] = useState<string | null>(null)
   const [participantError, setParticipantError] = useState<string | null>(null)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [workflowModalOpen, setWorkflowModalOpen] = useState(false)
+  const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null)
+  const [deleteWorkflowTarget, setDeleteWorkflowTarget] = useState<Workflow | null>(null)
+
+  const { data: workflowsData, isLoading: loadingWorkflows } = useQuery({
+    queryKey: ['room-workflows', room.id],
+    queryFn: () => workflowsApi.listByRoom(room.id),
+  })
+  const workflows = Array.isArray(workflowsData) ? workflowsData : []
 
   const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots])
 
@@ -53,23 +64,22 @@ export function RoomSettingsDrawer({
     return bots.filter((b) => !memberSet.has(b.id))
   }, [bots, room.participants])
 
-  const effectiveCoordinatorId = useMemo(() => {
-    if (routingMode !== 'coordinator') return ''
-    if (coordinatorBotId && room.participants.some((p) => p.bot_id === coordinatorBotId)) {
-      return coordinatorBotId
+  const effectiveLeaderId = useMemo(() => {
+    if (leaderBotId && room.participants.some((p) => p.bot_id === leaderBotId)) {
+      return leaderBotId
     }
     return resolvedParticipants[0]?.bot_id ?? ''
-  }, [coordinatorBotId, resolvedParticipants, room.participants, routingMode])
+  }, [leaderBotId, resolvedParticipants, room.participants])
 
   const updateRoomMutation = useMutation({
     mutationFn: () => {
-      const clampedTurns = Math.min(10, Math.max(1, Math.round(Number(maxBotTurns) || 5)))
+      const clampedBudget = Math.min(50, Math.max(1, Math.round(Number(workflowMaxTurns) || 20)))
       return roomsApi.update(room.id, {
         title: title.trim(),
         room_instructions: instructions.trim() || null,
-        routing_mode: routingMode,
-        coordinator_bot_id: routingMode === 'coordinator' ? effectiveCoordinatorId || null : null,
-        max_bot_turns: clampedTurns,
+        routing_mode: 'leader',
+        leader_bot_id: effectiveLeaderId || null,
+        workflow_max_turns: clampedBudget,
       })
     },
     onSuccess: (updated) => {
@@ -103,13 +113,11 @@ export function RoomSettingsDrawer({
       queryClient.setQueryData(['room', room.id], updated)
       void queryClient.invalidateQueries({ queryKey: ['rooms'] })
       setParticipantError(null)
-      if (room.coordinator_bot_id === removedBotId) {
-        const nextCoord = updated.coordinator_bot_id ?? updated.participants[0]?.bot_id ?? ''
-        setCoordinatorBotId(nextCoord)
-        pushToast('Bot removed. Coordinator updated to a remaining participant.', 'info')
-      } else {
-        pushToast('Bot removed from room. Message history preserved.', 'info')
+      if (currentLeaderId === removedBotId) {
+        const nextLeader = getRoomLeaderBotId(updated) ?? ''
+        setLeaderBotId(nextLeader)
       }
+      pushToast('Bot removed from room.', 'success')
     },
     onError: (err: unknown) => {
       setParticipantError(err instanceof Error ? err.message : 'Failed to remove bot.')
@@ -120,12 +128,31 @@ export function RoomSettingsDrawer({
     mutationFn: () => roomsApi.delete(room.id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+      queryClient.removeQueries({ queryKey: ['room', room.id] })
+      queryClient.removeQueries({ queryKey: ['room-messages', room.id] })
+      queryClient.removeQueries({ queryKey: ['room-workflows', room.id] })
+      pushToast('Room deleted.', 'success')
       setConfirmDeleteOpen(false)
-      pushToast('Room deleted.', 'info')
       onDeleted()
     },
     onError: (err: unknown) => {
-      pushToast(err instanceof Error ? err.message : 'Failed to delete room.', 'error')
+      setSettingsError(err instanceof Error ? err.message : 'Failed to delete room.')
+      setConfirmDeleteOpen(false)
+    },
+  })
+
+  const deleteWorkflowMutation = useMutation({
+    mutationFn: (workflowId: string) => workflowsApi.delete(workflowId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['room-workflows', room.id] })
+      void queryClient.invalidateQueries({ queryKey: ['room', room.id] })
+      void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+      pushToast('Workflow deleted.', 'success')
+      setDeleteWorkflowTarget(null)
+    },
+    onError: (err: unknown) => {
+      pushToast(err instanceof Error ? err.message : 'Failed to delete workflow.', 'error')
+      setDeleteWorkflowTarget(null)
     },
   })
 
@@ -136,8 +163,12 @@ export function RoomSettingsDrawer({
       setSettingsError('Room title is required.')
       return
     }
-    if (!Number.isFinite(Number(maxBotTurns)) || Number(maxBotTurns) < 1 || Number(maxBotTurns) > 10) {
-      setSettingsError('Max bot turns must be between 1 and 10.')
+    if (
+      !Number.isFinite(Number(workflowMaxTurns)) ||
+      Number(workflowMaxTurns) < 1 ||
+      Number(workflowMaxTurns) > 50
+    ) {
+      setSettingsError('Workflow step budget must be between 1 and 50.')
       return
     }
     updateRoomMutation.mutate()
@@ -182,8 +213,7 @@ export function RoomSettingsDrawer({
           <ul className="space-y-2">
             {resolvedParticipants.map((p, idx) => {
               const accent = getBotAccent(p.bot_id, idx)
-              const isCoordinator =
-                room.routing_mode === 'coordinator' && room.coordinator_bot_id === p.bot_id
+              const isLeader = currentLeaderId === p.bot_id
               return (
                 <li
                   key={p.bot_id}
@@ -202,10 +232,10 @@ export function RoomSettingsDrawer({
                         <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
                           {p.name}
                         </span>
-                        {isCoordinator && (
+                        {isLeader && (
                           <Badge tone="amber" className="px-1.5 py-0 text-[9px]">
                             <Crown className="h-2.5 w-2.5" />
-                            Lead
+                            Leader
                           </Badge>
                         )}
                       </div>
@@ -269,13 +299,130 @@ export function RoomSettingsDrawer({
           </p>
         </section>
 
+        {/* Workflows */}
+        <section
+          aria-label="Room workflows"
+          className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <GitBranch className="h-3.5 w-3.5 text-indigo-500" />
+              Workflows ({workflows.length})
+            </h3>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setEditingWorkflow(null)
+                setWorkflowModalOpen(true)
+              }}
+            >
+              <Plus className="h-3 w-3" />
+              New
+            </Button>
+          </div>
+
+          {loadingWorkflows ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">Loading workflows…</p>
+          ) : workflows.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-200 px-3 py-2.5 text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              No workflows yet. Create one to define ordered sequential or parallel steps for this
+              team.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {workflows.map((wf) => (
+                <li
+                  key={wf.id}
+                  data-testid={`workflow-item-${wf.id}`}
+                  className="rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {wf.name}
+                        </span>
+                        {wf.is_default && (
+                          <Badge tone="emerald" className="px-1.5 py-0 text-[9px]">
+                            Default
+                          </Badge>
+                        )}
+                      </div>
+                      {wf.description && (
+                        <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          {wf.description}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingWorkflow(wf)
+                          setWorkflowModalOpen(true)
+                        }}
+                        aria-label={`Edit workflow ${wf.name}`}
+                        className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteWorkflowTarget(wf)}
+                        aria-label={`Delete workflow ${wf.name}`}
+                        className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950 dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {wf.steps.length > 0 && (
+                    <ol className="mt-2 space-y-1 border-t border-slate-100 pt-2 dark:border-slate-800">
+                      {wf.steps.map((step, sIdx) => {
+                        const botNames = step.bot_ids
+                          .map((id) => botMap.get(id)?.name ?? resolvedParticipants.find((p) => p.bot_id === id)?.name ?? 'Unknown')
+                          .join(', ')
+                        return (
+                          <li
+                            key={step.id || sIdx}
+                            className="flex flex-wrap items-center gap-1 text-[10px] text-slate-600 dark:text-slate-300"
+                          >
+                            <span className="font-semibold text-slate-500 dark:text-slate-400">
+                              {sIdx + 1}.
+                            </span>
+                            <span className="font-medium">{step.title}</span>
+                            <Badge
+                              tone={step.mode === 'parallel' ? 'sky' : 'slate'}
+                              className="px-1.5 py-0 text-[9px]"
+                            >
+                              {step.mode}
+                            </Badge>
+                            {botNames && (
+                              <span className="truncate text-slate-500 dark:text-slate-400">
+                                ({botNames})
+                              </span>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ol>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
         {/* Settings form */}
         <form
           onSubmit={handleSaveSettings}
           className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800"
         >
           <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            Settings &amp; Routing
+            Team Settings
           </h3>
 
           <div>
@@ -301,45 +448,30 @@ export function RoomSettingsDrawer({
           </div>
 
           <div>
-            <Label htmlFor="drawer-routing-mode">Routing mode</Label>
+            <Label htmlFor="drawer-leader">Team leader</Label>
             <Select
-              id="drawer-routing-mode"
-              value={routingMode}
-              onChange={(e) => setRoutingMode(e.target.value as RoomRoutingMode)}
+              id="drawer-leader"
+              value={effectiveLeaderId}
+              onChange={(e) => setLeaderBotId(e.target.value)}
               className="mt-1"
             >
-              <option value="round_robin">Round-robin</option>
-              <option value="coordinator">Coordinator</option>
+              {resolvedParticipants.map((p) => (
+                <option key={p.bot_id} value={p.bot_id}>
+                  {p.name}
+                </option>
+              ))}
             </Select>
           </div>
 
-          {routingMode === 'coordinator' && (
-            <div>
-              <Label htmlFor="drawer-coordinator">Coordinator bot</Label>
-              <Select
-                id="drawer-coordinator"
-                value={effectiveCoordinatorId}
-                onChange={(e) => setCoordinatorBotId(e.target.value)}
-                className="mt-1"
-              >
-                {resolvedParticipants.map((p) => (
-                  <option key={p.bot_id} value={p.bot_id}>
-                    {p.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          )}
-
           <div>
-            <Label htmlFor="drawer-max-turns">Max bot turns (1–10)</Label>
+            <Label htmlFor="drawer-workflow-max-turns">Workflow step budget (1–50)</Label>
             <Input
-              id="drawer-max-turns"
+              id="drawer-workflow-max-turns"
               type="number"
               min={1}
-              max={10}
-              value={maxBotTurns}
-              onChange={(e) => setMaxBotTurns(Number(e.target.value))}
+              max={50}
+              value={workflowMaxTurns}
+              onChange={(e) => setWorkflowMaxTurns(Number(e.target.value))}
               className="mt-1"
             />
           </div>
@@ -371,6 +503,50 @@ export function RoomSettingsDrawer({
           </Button>
         </section>
       </div>
+
+      <WorkflowModal
+        open={workflowModalOpen}
+        roomId={room.id}
+        participants={resolvedParticipants}
+        editingWorkflow={editingWorkflow}
+        onClose={() => {
+          setWorkflowModalOpen(false)
+          setEditingWorkflow(null)
+        }}
+      />
+
+      <Modal
+        open={Boolean(deleteWorkflowTarget)}
+        onClose={() => setDeleteWorkflowTarget(null)}
+        title="Delete workflow?"
+        description={
+          deleteWorkflowTarget
+            ? `Permanently delete workflow "${deleteWorkflowTarget.name}"? Existing messages are kept.`
+            : ''
+        }
+      >
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setDeleteWorkflowTarget(null)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            disabled={deleteWorkflowMutation.isPending}
+            onClick={() => {
+              if (deleteWorkflowTarget) {
+                deleteWorkflowMutation.mutate(deleteWorkflowTarget.id)
+              }
+            }}
+          >
+            {deleteWorkflowMutation.isPending ? 'Deleting…' : 'Delete workflow'}
+          </Button>
+        </div>
+      </Modal>
 
       <Modal
         open={confirmDeleteOpen}

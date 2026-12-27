@@ -253,6 +253,8 @@ export interface MessageUsage {
   total_tokens?: number
 }
 
+export type TeamRole = 'leader_plan' | 'member' | 'final_answer'
+
 export interface Message {
   id: string
   conversation_id: string
@@ -273,6 +275,10 @@ export interface Message {
   notice?: string | null
   sender_bot_id?: string | null
   sender_bot_name?: string | null
+  team_role?: TeamRole | null
+  workflow_id?: string | null
+  workflow_step_index?: number | null
+  workflow_step_title?: string | null
 }
 
 export type FileKind = 'image' | 'document' | 'generated'
@@ -295,13 +301,17 @@ export interface FileRecord {
   created_at: string
 }
 
-// SSE Event Payloads (§6.3, §16.3)
+// SSE Event Payloads (§6.3, §16.3, §17.4)
 export interface SseTurnStartEvent {
   bot_id: string
   bot_name: string
   avatar_icon?: string | null
   turn_index: number
   max_turns: number
+  team_role?: TeamRole | null
+  workflow_id?: string | null
+  workflow_step_index?: number | null
+  workflow_step_title?: string | null
 }
 
 export type RoomRunEndStatus = 'completed' | 'stopped' | 'partial_error' | 'failed'
@@ -340,6 +350,10 @@ export interface SseMessageStartEvent {
   bot_id?: string | null
   bot_name?: string | null
   avatar_icon?: string | null
+  team_role?: TeamRole | null
+  workflow_id?: string | null
+  workflow_step_index?: number | null
+  workflow_step_title?: string | null
 }
 
 export interface SseTokenEvent {
@@ -401,6 +415,46 @@ export interface SseMessageEndEvent {
   notice?: string | null
   bot_id?: string | null
   bot_name?: string | null
+  team_role?: TeamRole | null
+  workflow_id?: string | null
+  workflow_step_index?: number | null
+  workflow_step_title?: string | null
+}
+
+export interface SseWorkflowStartEvent {
+  workflow_id: string
+  workflow_name: string
+  total_steps: number
+}
+
+export interface SseWorkflowStepStartEvent {
+  workflow_id: string
+  step_index: number
+  step_title: string
+  mode: WorkflowStepMode
+  bot_ids: string[]
+}
+
+export type WorkflowStepEndStatus = 'completed' | 'skipped' | 'failed' | 'stopped'
+
+export interface SseWorkflowStepEndEvent {
+  workflow_id: string
+  step_index: number
+  status: WorkflowStepEndStatus
+}
+
+export interface SseTeamRoleUpdateEvent {
+  message_id: string
+  team_role: TeamRole
+}
+
+export type WorkspaceEntity = 'bot' | 'room' | 'workflow'
+export type WorkspaceAction = 'created' | 'updated' | 'deleted'
+
+export interface SseWorkspaceChangedEvent {
+  entity: WorkspaceEntity
+  action: WorkspaceAction
+  id: string
 }
 
 export interface SseErrorEvent {
@@ -428,6 +482,11 @@ export type SseEvent =
   | { event: 'delegation_update'; id?: string; data: SseDelegationUpdateEvent }
   | { event: 'message_end'; id?: string; data: SseMessageEndEvent }
   | { event: 'room_run_end'; id?: string; data: SseRoomRunEndEvent }
+  | { event: 'workflow_start'; id?: string; data: SseWorkflowStartEvent }
+  | { event: 'workflow_step_start'; id?: string; data: SseWorkflowStepStartEvent }
+  | { event: 'workflow_step_end'; id?: string; data: SseWorkflowStepEndEvent }
+  | { event: 'team_role_update'; id?: string; data: SseTeamRoleUpdateEvent }
+  | { event: 'workspace_changed'; id?: string; data: SseWorkspaceChangedEvent }
   | { event: 'error'; id?: string; data: SseErrorEvent }
   | { event: 'notice'; id?: string; data: SseNoticeEvent }
 
@@ -630,8 +689,8 @@ export interface McpTool {
   input_schema: Record<string, unknown> | null
 }
 
-// ---- Milestone 4: Multi-Bot Group Rooms (§16.3) ----
-export type RoomRoutingMode = 'round_robin' | 'coordinator'
+// ---- Milestone 4 & 5: Multi-Bot Group Rooms, Teams & Workflows (§16.3, §17) ----
+export type RoomRoutingMode = 'leader' | 'round_robin' | 'coordinator'
 
 export interface RoomParticipant {
   id?: string
@@ -651,8 +710,11 @@ export interface Room {
   kind: 'room' | string
   room_instructions: string | null
   routing_mode: RoomRoutingMode
+  leader_bot_id?: string | null
   coordinator_bot_id: string | null
   max_bot_turns: number
+  workflow_max_turns?: number
+  default_workflow_id?: string | null
   participants: RoomParticipant[]
   is_archived?: boolean
   last_message_at: string | null
@@ -665,16 +727,67 @@ export interface RoomCreateInput {
   bot_ids: string[]
   room_instructions?: string | null
   routing_mode?: RoomRoutingMode
+  leader_bot_id?: string | null
   coordinator_bot_id?: string | null
   max_bot_turns?: number
+  workflow_max_turns?: number
 }
 
 export interface RoomUpdateInput {
   title?: string
   room_instructions?: string | null
   routing_mode?: RoomRoutingMode
+  leader_bot_id?: string | null
   coordinator_bot_id?: string | null
   max_bot_turns?: number
+  workflow_max_turns?: number
+}
+
+export type WorkflowStepMode = 'sequential' | 'parallel'
+
+export interface WorkflowStep {
+  id: string
+  title: string
+  bot_ids: string[]
+  instructions: string
+  mode: WorkflowStepMode
+}
+
+export interface Workflow {
+  id: string
+  user_id: string
+  room_id: string
+  name: string
+  description: string
+  rules: string
+  is_default: boolean
+  steps: WorkflowStep[]
+  created_at: string
+  updated_at: string
+}
+
+export interface WorkflowCreateInput {
+  name: string
+  description?: string
+  rules?: string
+  is_default?: boolean
+  steps: WorkflowStep[]
+}
+
+export type WorkflowUpdateInput = Partial<WorkflowCreateInput>
+
+export interface ManagementAuditRecord {
+  id: string
+  user_id: string
+  actor_bot_id: string | null
+  conversation_id: string | null
+  message_id: string | null
+  action: string
+  target_type: WorkspaceEntity
+  target_id: string | null
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+  created_at: string
 }
 
 export interface StopGenerationResponse {

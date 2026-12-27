@@ -4,6 +4,7 @@ import type {
   DelegationRecord,
   DelegationStatus,
   Message,
+  Room,
   RoomParticipant,
   ToolCallItem,
 } from '../types/api'
@@ -367,4 +368,127 @@ export function mergeMessages(existing: Message[], incoming: Message[]): Message
     if (a.seq !== b.seq) return a.seq - b.seq
     return a.created_at.localeCompare(b.created_at)
   })
+}
+
+/**
+ * Resolves the effective leader bot ID for a room (§17.3).
+ * Uses leader_bot_id, falling back to coordinator_bot_id, then the lowest-position participant.
+ */
+export function getRoomLeaderBotId(
+  room: Pick<Room, 'leader_bot_id' | 'coordinator_bot_id' | 'participants'> | null | undefined,
+): string | null {
+  if (!room) return null
+  if (room.leader_bot_id) return room.leader_bot_id
+  if (room.coordinator_bot_id) return room.coordinator_bot_id
+  if (room.participants.length === 0) return null
+  const sorted = [...room.participants].sort((a, b) => a.position - b.position)
+  return sorted[0]?.bot_id ?? null
+}
+
+export type ManagementToolCategory = 'bot' | 'group' | 'workflow'
+
+export interface ManagementToolMeta {
+  label: string
+  category: ManagementToolCategory
+  isWrite: boolean
+  isDestructive?: boolean
+}
+
+const MANAGEMENT_TOOL_META: Record<string, ManagementToolMeta> = {
+  list_bots: { label: 'List Bots', category: 'bot', isWrite: false },
+  inspect_bot: { label: 'Inspect Bot', category: 'bot', isWrite: false },
+  list_groups: { label: 'List Groups', category: 'group', isWrite: false },
+  inspect_group: { label: 'Inspect Group', category: 'group', isWrite: false },
+  list_workflows: { label: 'List Workflows', category: 'workflow', isWrite: false },
+  create_bot: { label: 'Create Bot', category: 'bot', isWrite: true },
+  update_bot: { label: 'Update Bot', category: 'bot', isWrite: true },
+  delete_bot: { label: 'Delete Bot', category: 'bot', isWrite: true, isDestructive: true },
+  create_group: { label: 'Create Group', category: 'group', isWrite: true },
+  update_group: { label: 'Update Group', category: 'group', isWrite: true },
+  add_group_member: { label: 'Add Group Member', category: 'group', isWrite: true },
+  remove_group_member: { label: 'Remove Group Member', category: 'group', isWrite: true },
+  set_group_leader: { label: 'Set Group Leader', category: 'group', isWrite: true },
+  create_workflow: { label: 'Create Workflow', category: 'workflow', isWrite: true },
+  update_workflow: { label: 'Update Workflow', category: 'workflow', isWrite: true },
+  delete_workflow: {
+    label: 'Delete Workflow',
+    category: 'workflow',
+    isWrite: true,
+    isDestructive: true,
+  },
+}
+
+export function isManagementTool(name: string): boolean {
+  return Object.prototype.hasOwnProperty.call(MANAGEMENT_TOOL_META, name)
+}
+
+export function getManagementToolMeta(name: string): ManagementToolMeta | null {
+  return MANAGEMENT_TOOL_META[name] ?? null
+}
+
+export function summarizeManagementAction(
+  name: string,
+  args: Record<string, unknown> | string | null,
+  output?: unknown,
+): string | null {
+  const argsObj = tryParseJsonObject(args)
+  const outObj = tryParseJsonObject(output)
+
+  const str = (obj: Record<string, unknown> | null, keys: string[]): string | null => {
+    if (!obj) return null
+    for (const k of keys) {
+      const v = obj[k]
+      if (typeof v === 'string' && v.trim()) return v.trim()
+    }
+    return null
+  }
+
+  switch (name) {
+    case 'create_bot':
+    case 'update_bot':
+    case 'delete_bot':
+    case 'inspect_bot': {
+      const target =
+        str(outObj, ['name', 'bot_name']) ?? str(argsObj, ['name', 'bot', 'bot_name', 'bot_id'])
+      return target ? `Bot: ${target}` : null
+    }
+    case 'create_group':
+    case 'update_group':
+    case 'inspect_group': {
+      const title =
+        str(outObj, ['title', 'name']) ?? str(argsObj, ['title', 'group', 'room'])
+      const membersCount = Array.isArray(argsObj?.members) ? argsObj.members.length : null
+      if (title && membersCount !== null) return `Group: ${title} (${membersCount} members)`
+      return title ? `Group: ${title}` : null
+    }
+    case 'add_group_member':
+    case 'remove_group_member':
+    case 'set_group_leader': {
+      const group = str(outObj, ['title', 'group']) ?? str(argsObj, ['group', 'room'])
+      const bot = str(outObj, ['bot_name', 'leader_name']) ?? str(argsObj, ['bot', 'leader'])
+      if (group && bot) return `${bot} → ${group}`
+      return bot ?? group
+    }
+    case 'create_workflow':
+    case 'update_workflow':
+    case 'delete_workflow': {
+      const wfName =
+        str(outObj, ['name', 'workflow_name']) ?? str(argsObj, ['name', 'workflow'])
+      const stepsCount = Array.isArray(argsObj?.steps)
+        ? argsObj.steps.length
+        : Array.isArray(outObj?.steps)
+          ? outObj.steps.length
+          : null
+      if (wfName && stepsCount !== null) {
+        return `Workflow: ${wfName} (${stepsCount} ${stepsCount === 1 ? 'step' : 'steps'})`
+      }
+      return wfName ? `Workflow: ${wfName}` : null
+    }
+    case 'list_workflows': {
+      const group = str(argsObj, ['group', 'room'])
+      return group ? `Group: ${group}` : 'All groups'
+    }
+    default:
+      return null
+  }
 }

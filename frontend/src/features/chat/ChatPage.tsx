@@ -531,6 +531,21 @@ function ActiveConversation({ conversationId }: { conversationId: string }) {
           void queryClient.invalidateQueries({ queryKey: ['conversation', conversationId] })
           break
         }
+        case 'workspace_changed': {
+          const d = evt.data
+          if (d.entity === 'bot') {
+            void queryClient.invalidateQueries({ queryKey: ['bots'] })
+            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+          } else if (d.entity === 'room') {
+            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+            void queryClient.invalidateQueries({ queryKey: ['room', d.id] })
+          } else if (d.entity === 'workflow') {
+            void queryClient.invalidateQueries({ queryKey: ['room-workflows'] })
+            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+            void queryClient.invalidateQueries({ queryKey: ['room'] })
+          }
+          break
+        }
         case 'error': {
           const d = evt.data
           setLocalMessages((prev) =>

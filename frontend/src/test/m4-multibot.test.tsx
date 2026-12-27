@@ -108,9 +108,11 @@ const sampleRoom: Room = {
   title: 'Architecture Review',
   kind: 'room',
   room_instructions: 'Collaborate concisely.',
-  routing_mode: 'round_robin',
-  coordinator_bot_id: null,
+  routing_mode: 'leader',
+  leader_bot_id: 'b-1',
+  coordinator_bot_id: 'b-1',
   max_bot_turns: 5,
+  workflow_max_turns: 20,
   participants: [
     { bot_id: 'b-1', position: 0, bot_name: 'Coder', avatar_icon: '💻' },
     { bot_id: 'b-2', position: 1, bot_name: 'Backend Engineer', avatar_icon: 'server' },
@@ -294,7 +296,7 @@ describe('Milestone 4 — Multi-Bot Collaboration PWA', () => {
   })
 
   describe('RoomModal & RoomSettingsDrawer', () => {
-    it('validates >=2 bots and submits coordinator routing config', async () => {
+    it('validates >=2 bots and submits leader routing config', async () => {
       const user = userEvent.setup()
       let createdPayload: Record<string, unknown> | null = null
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -318,10 +320,10 @@ describe('Milestone 4 — Multi-Bot Collaboration PWA', () => {
       expect(screen.getByText(/select at least 2 bots/i)).toBeInTheDocument()
 
       await user.click(screen.getByLabelText('Backend Engineer'))
-      await user.selectOptions(screen.getByLabelText(/default routing mode/i), 'coordinator')
-      await user.selectOptions(screen.getByLabelText(/coordinator bot/i), 'b-2')
-      const maxTurns = screen.getByLabelText(/max bot turns/i)
-      fireEvent.change(maxTurns, { target: { value: '7' } })
+      expect(screen.queryByLabelText(/routing mode/i)).not.toBeInTheDocument()
+      await user.selectOptions(screen.getByLabelText(/team leader/i), 'b-2')
+      const budget = screen.getByLabelText(/workflow step budget/i)
+      fireEvent.change(budget, { target: { value: '25' } })
 
       await user.click(screen.getByRole('button', { name: /create room/i }))
 
@@ -329,9 +331,9 @@ describe('Milestone 4 — Multi-Bot Collaboration PWA', () => {
       expect(createdPayload).toMatchObject({
         title: 'API Design',
         bot_ids: ['b-1', 'b-2'],
-        routing_mode: 'coordinator',
-        coordinator_bot_id: 'b-2',
-        max_bot_turns: 7,
+        routing_mode: 'leader',
+        leader_bot_id: 'b-2',
+        workflow_max_turns: 25,
       })
       expect(onSaved).toHaveBeenCalled()
     })
@@ -340,6 +342,9 @@ describe('Milestone 4 — Multi-Bot Collaboration PWA', () => {
       const user = userEvent.setup()
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const url = String(input)
+        if (url === '/api/v1/rooms/r-1/workflows') {
+          return jsonResponse([])
+        }
         if (url === '/api/v1/rooms/r-1/participants' && init?.method === 'POST') {
           return jsonResponse({
             ...sampleRoom,

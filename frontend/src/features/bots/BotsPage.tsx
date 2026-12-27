@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react'
 import { botsApi, conversationsApi, mcpApi, providersApi } from '../../api/endpoints'
@@ -260,7 +261,17 @@ export function BotsPage() {
                           <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                             {bot.name}
                           </h3>
-                          {bot.is_default && <Badge tone="indigo">Default</Badge>}
+                          {bot.is_default && (
+                            <span
+                              data-testid="default-bot-badge"
+                              title="Default bot — manages other bots, groups, and workflows"
+                            >
+                              <Badge tone="indigo">
+                                <ShieldCheck className="h-3 w-3" />
+                                Default
+                              </Badge>
+                            </span>
+                          )}
                         </div>
                         <p className="mt-0.5 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
                           {bot.description || 'No description'}
@@ -304,19 +315,21 @@ export function BotsPage() {
                         <Copy className="h-3.5 w-3.5" />
                         Duplicate
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="ml-auto text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
-                        onClick={() => {
-                          setDeleteTarget(bot)
-                          setDeleteMode('archive')
-                        }}
-                        aria-label={`Delete ${bot.name}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </Button>
+                      {!bot.is_default && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="ml-auto text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                          onClick={() => {
+                            setDeleteTarget(bot)
+                            setDeleteMode('archive')
+                          }}
+                          aria-label={`Delete ${bot.name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )
