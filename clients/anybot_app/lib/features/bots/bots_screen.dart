@@ -303,11 +303,25 @@ class _BotsScreenState extends ConsumerState<BotsScreen> {
                                               ),
                                               if (bot.isDefault) ...[
                                                 const SizedBox(width: 8),
-                                                Chip(
-                                                  label: const Text('Default'),
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  padding: EdgeInsets.zero,
+                                                Tooltip(
+                                                  message:
+                                                      'Default bot — manages other bots, groups, and workflows',
+                                                  child: Chip(
+                                                    key: Key(
+                                                      'default_bot_badge_${bot.id}',
+                                                    ),
+                                                    avatar: Icon(
+                                                      Icons.verified_user_outlined,
+                                                      size: 16,
+                                                      color: scheme.primary,
+                                                    ),
+                                                    label: const Text('Default'),
+                                                    backgroundColor:
+                                                        scheme.primaryContainer,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    padding: EdgeInsets.zero,
+                                                  ),
                                                 ),
                                               ],
                                             ],
@@ -353,13 +367,14 @@ class _BotsScreenState extends ConsumerState<BotsScreen> {
                                       onPressed: () => _duplicate(bot),
                                       icon: const Icon(Icons.copy_outlined),
                                     ),
-                                    IconButton(
-                                      key: Key('delete_bot_${bot.id}'),
-                                      tooltip: 'Delete',
-                                      onPressed: () => _delete(bot),
-                                      icon: Icon(Icons.delete_outline,
-                                          color: scheme.error),
-                                    ),
+                                    if (!bot.isDefault)
+                                      IconButton(
+                                        key: Key('delete_bot_${bot.id}'),
+                                        tooltip: 'Delete',
+                                        onPressed: () => _delete(bot),
+                                        icon: Icon(Icons.delete_outline,
+                                            color: scheme.error),
+                                      ),
                                   ],
                                 ),
                                 const SizedBox(height: 10),

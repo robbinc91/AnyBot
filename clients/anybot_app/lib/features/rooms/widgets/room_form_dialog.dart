@@ -7,7 +7,7 @@ import '../models/room_models.dart';
 import '../state/rooms_controller.dart';
 import '../utils/room_helpers.dart';
 
-/// Create or edit a multi-bot group room (AC-13.6, §16.4 #8).
+/// Create or edit a multi-bot team room with leader picker and workflow turn budget (§17.5).
 class RoomFormDialog extends ConsumerStatefulWidget {
   const RoomFormDialog({
     super.key,
@@ -28,9 +28,8 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
   late final TextEditingController _instructionsCtrl;
 
   late Set<String> _selectedBotIds;
-  late RoomRoutingMode _routingMode;
-  String? _coordinatorBotId;
-  late int _maxBotTurns;
+  String? _leaderBotId;
+  late int _workflowMaxTurns;
   bool _saving = false;
   String? _error;
 
@@ -46,9 +45,8 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
     _selectedBotIds = e != null
         ? e.participants.map((p) => p.botId).toSet()
         : <String>{};
-    _routingMode = e?.routingMode ?? 'round_robin';
-    _coordinatorBotId = e?.coordinatorBotId;
-    _maxBotTurns = (e?.maxBotTurns ?? 5).clamp(1, 10);
+    _leaderBotId = getRoomLeaderBotId(e);
+    _workflowMaxTurns = (e?.workflowMaxTurns ?? 20).clamp(1, 50);
   }
 
   @override
@@ -63,12 +61,12 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
       if (checked) {
         if (_selectedBotIds.length < 10) {
           _selectedBotIds.add(botId);
-          _coordinatorBotId ??= botId;
+          _leaderBotId ??= botId;
         }
       } else {
         _selectedBotIds.remove(botId);
-        if (_coordinatorBotId == botId) {
-          _coordinatorBotId =
+        if (_leaderBotId == botId) {
+          _leaderBotId =
               _selectedBotIds.isNotEmpty ? _selectedBotIds.first : null;
         }
       }
@@ -82,14 +80,17 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
       setState(() => _error = 'Select at least 2 bots to create a group room.');
       return;
     }
-    if (_routingMode == 'coordinator') {
-      final pool = _isEditing
-          ? widget.existing!.participants.map((p) => p.botId).toSet()
-          : _selectedBotIds;
-      if (_coordinatorBotId == null || !pool.contains(_coordinatorBotId)) {
-        setState(() => _error = 'Select a coordinator bot from the room.');
-        return;
-      }
+
+    final pool = _isEditing
+        ? widget.existing!.participants.map((p) => p.botId).toSet()
+        : _selectedBotIds;
+    final effectiveLeader =
+        (_leaderBotId != null && pool.contains(_leaderBotId))
+            ? _leaderBotId
+            : (pool.isNotEmpty ? pool.first : null);
+    if (effectiveLeader == null) {
+      setState(() => _error = 'Select a team leader from the room members.');
+      return;
     }
 
     setState(() {
@@ -99,6 +100,7 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
 
     final ctrl = ref.read(roomsControllerProvider.notifier);
     final instructions = _instructionsCtrl.text.trim();
+    final clampedBudget = _workflowMaxTurns.clamp(1, 50);
     try {
       if (_isEditing) {
         final updated = await ctrl.updateRoom(
@@ -106,11 +108,9 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
           title: _titleCtrl.text.trim(),
           roomInstructions: instructions.isEmpty ? null : instructions,
           clearRoomInstructions: instructions.isEmpty,
-          routingMode: _routingMode,
-          coordinatorBotId:
-              _routingMode == 'coordinator' ? _coordinatorBotId : null,
-          clearCoordinatorBotId: _routingMode != 'coordinator',
-          maxBotTurns: _maxBotTurns,
+          routingMode: 'leader',
+          leaderBotId: effectiveLeader,
+          workflowMaxTurns: clampedBudget,
         );
         if (mounted) Navigator.of(context).pop(updated);
       } else {
@@ -118,10 +118,9 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
           title: _titleCtrl.text.trim(),
           botIds: _selectedBotIds.toList(),
           roomInstructions: instructions.isEmpty ? null : instructions,
-          routingMode: _routingMode,
-          coordinatorBotId:
-              _routingMode == 'coordinator' ? _coordinatorBotId : null,
-          maxBotTurns: _maxBotTurns,
+          routingMode: 'leader',
+          leaderBotId: effectiveLeader,
+          workflowMaxTurns: clampedBudget,
         );
         if (mounted) Navigator.of(context).pop(created);
       }
@@ -136,19 +135,22 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final coordinatorPool = _isEditing
+    final botMap = {for (final b in widget.bots) b.id: b};
+    final leaderPool = _isEditing
         ? widget.existing!.participants
             .map((p) => (
                   id: p.botId,
-                  name: resolveParticipant(p, {
-                    for (final b in widget.bots) b.id: b,
-                  }).name,
+                  name: resolveParticipant(p, botMap).name,
                 ))
             .toList()
         : widget.bots
             .where((b) => _selectedBotIds.contains(b.id))
             .map((b) => (id: b.id, name: b.name))
             .toList();
+
+    final effectiveLeaderValue = leaderPool.any((p) => p.id == _leaderBotId)
+        ? _leaderBotId
+        : (leaderPool.isNotEmpty ? leaderPool.first.id : null);
 
     return AlertDialog(
       key: const Key('room_form_dialog'),
@@ -199,107 +201,18 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
                     hintText: 'Shared guidelines for all bots in this room...',
                   ),
                 ),
-                const SizedBox(height: 14),
-                Text('Routing mode', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 6),
-                SegmentedButton<RoomRoutingMode>(
-                  key: const Key('room_routing_mode_selector'),
-                  segments: const [
-                    ButtonSegment(
-                      value: 'round_robin',
-                      icon: Icon(Icons.loop, size: 16),
-                      label: Text('Round Robin'),
-                    ),
-                    ButtonSegment(
-                      value: 'coordinator',
-                      icon: Icon(Icons.hub_outlined, size: 16),
-                      label: Text('Coordinator'),
-                    ),
-                  ],
-                  selected: {_routingMode},
-                  onSelectionChanged: (s) {
-                    final next = s.first;
-                    setState(() {
-                      _routingMode = next;
-                      if (next == 'coordinator' &&
-                          (_coordinatorBotId == null ||
-                              !coordinatorPool
-                                  .any((p) => p.id == _coordinatorBotId))) {
-                        _coordinatorBotId = coordinatorPool.isNotEmpty
-                            ? coordinatorPool.first.id
-                            : null;
-                      }
-                    });
-                  },
-                ),
-                if (_routingMode == 'coordinator') ...[
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    key: const Key('room_coordinator_dropdown'),
-                    initialValue: coordinatorPool
-                            .any((p) => p.id == _coordinatorBotId)
-                        ? _coordinatorBotId
-                        : null,
-                    decoration: const InputDecoration(
-                      labelText: 'Coordinator bot',
-                    ),
-                    items: [
-                      for (final p in coordinatorPool)
-                        DropdownMenuItem(value: p.id, child: Text(p.name)),
-                    ],
-                    onChanged: (v) => setState(() => _coordinatorBotId = v),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Text('Max bot turns', style: theme.textTheme.titleSmall),
-                    const Spacer(),
-                    Text(
-                      '$_maxBotTurns',
-                      key: const Key('room_max_turns_value'),
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-                Slider(
-                  key: const Key('room_max_turns_slider'),
-                  value: _maxBotTurns.toDouble(),
-                  min: 1,
-                  max: 10,
-                  divisions: 9,
-                  label: '$_maxBotTurns',
-                  onChanged: (v) => setState(() => _maxBotTurns = v.round()),
-                ),
                 if (!_isEditing) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Text('Participants (min 2)',
-                          style: theme.textTheme.titleSmall),
-                      const Spacer(),
-                      Text(
-                        '${_selectedBotIds.length} / 10 selected',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: _selectedBotIds.length >= 2
-                              ? scheme.primary
-                              : scheme.error,
-                        ),
-                      ),
-                    ],
+                  const SizedBox(height: 14),
+                  Text(
+                    'Select participants (${_selectedBotIds.length}/10, min 2)',
+                    style: theme.textTheme.titleSmall,
                   ),
-                  const SizedBox(height: 4),
-                  if (widget.bots.length < 2)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Text(
-                        'Create at least 2 bots before creating a group room.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.error,
-                        ),
+                  const SizedBox(height: 6),
+                  if (widget.bots.isEmpty)
+                    Text(
+                      'No bots available.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
                       ),
                     )
                   else
@@ -309,6 +222,7 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         value: _selectedBotIds.contains(bot.id),
+                        onChanged: (v) => _toggleBot(bot.id, v ?? false),
                         title: Text(bot.name),
                         subtitle: bot.description != null &&
                                 bot.description!.isNotEmpty
@@ -318,10 +232,59 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
                                 overflow: TextOverflow.ellipsis,
                               )
                             : null,
-                        onChanged: (checked) =>
-                            _toggleBot(bot.id, checked == true),
                       ),
                 ],
+                const SizedBox(height: 14),
+                Text('Team leader', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  key: const Key('room_leader_dropdown'),
+                  initialValue: effectiveLeaderValue,
+                  decoration: const InputDecoration(
+                    labelText: 'Leader bot',
+                    helperText:
+                        'Receives your request, runs the team, and delivers the final answer.',
+                    prefixIcon: Icon(Icons.workspace_premium_outlined),
+                  ),
+                  items: leaderPool
+                      .map(
+                        (p) => DropdownMenuItem<String>(
+                          value: p.id,
+                          child: Text(p.name),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: leaderPool.isEmpty
+                      ? null
+                      : (v) => setState(() => _leaderBotId = v),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Workflow turn budget: $_workflowMaxTurns',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                    ),
+                    Text(
+                      '1–50',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  key: const Key('room_workflow_max_turns_slider'),
+                  value: _workflowMaxTurns.toDouble(),
+                  min: 1,
+                  max: 50,
+                  divisions: 49,
+                  label: '$_workflowMaxTurns',
+                  onChanged: (v) =>
+                      setState(() => _workflowMaxTurns = v.round()),
+                ),
               ],
             ),
           ),
@@ -335,9 +298,13 @@ class _RoomFormDialogState extends ConsumerState<RoomFormDialog> {
         FilledButton(
           key: const Key('save_room_button'),
           onPressed: _saving ? null : _save,
-          child: Text(_saving
-              ? 'Saving...'
-              : (_isEditing ? 'Save' : 'Create Room')),
+          child: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(_isEditing ? 'Save Changes' : 'Create Room'),
         ),
       ],
     );

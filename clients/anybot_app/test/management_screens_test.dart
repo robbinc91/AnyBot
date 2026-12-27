@@ -82,6 +82,18 @@ class _FakeBotsRepo extends BotsRepository {
       executionPolicy: 'safe_reads_auto',
       isDefault: true,
     ),
+    BotModel(
+      id: 'b-2',
+      userId: 'u-1',
+      name: 'Helper Bot',
+      description: 'Specialist helper',
+      systemPrompt: 'Help out',
+      providerId: 'p-1',
+      modelId: 'gpt-4o',
+      enabledTools: EnabledToolsModel(memory: true),
+      executionPolicy: 'safe_reads_auto',
+      isDefault: false,
+    ),
   ];
 
   @override
@@ -370,15 +382,18 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
-    // Open Delete Bot modal and pick Delete conversations
-    await tester.tap(find.byKey(const Key('delete_bot_b-1')));
+    // Default bot hides Delete action (§17.5); delete non-default bot b-2 instead
+    expect(find.byKey(const Key('default_bot_badge_b-1')), findsOneWidget);
+    expect(find.byKey(const Key('delete_bot_b-1')), findsNothing);
+    await tester.ensureVisible(find.byKey(const Key('delete_bot_b-2')));
+    await tester.tap(find.byKey(const Key('delete_bot_b-2')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('delete_bot_purge_radio')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('confirm_delete_bot_button')));
     await tester.pumpAndSettle();
 
-    expect(botsRepo.lastDeletedId, 'b-1');
+    expect(botsRepo.lastDeletedId, 'b-2');
     expect(botsRepo.lastDeleteMode, 'delete');
   });
 

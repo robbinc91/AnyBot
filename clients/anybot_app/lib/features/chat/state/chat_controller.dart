@@ -16,6 +16,7 @@ import '../models/message.dart';
 import '../models/provider_info.dart';
 import '../../rooms/data/rooms_repository.dart';
 import '../../rooms/models/room_models.dart';
+import '../../rooms/state/rooms_controller.dart';
 import '../models/tool_approval.dart';
 
 const _uuid = Uuid();
@@ -295,7 +296,12 @@ SseApplyResult applySseEventToMessages({
     case SseTurnStartEvent():
     case SseDelegationUpdateEvent():
     case SseRoomRunEndEvent():
-      // Handled by RoomsController and delegation state listeners.
+    case SseWorkflowStartEvent():
+    case SseWorkflowStepStartEvent():
+    case SseWorkflowStepEndEvent():
+    case SseTeamRoleUpdateEvent():
+    case SseWorkspaceChangedEvent():
+      // Handled by RoomsController, delegation, and workspace listeners.
       return SseApplyResult(
         messages: list,
         activeMessageId: currentPlaceholderId,
@@ -783,6 +789,9 @@ class ChatController extends Notifier<ChatState> {
         if (event is SseDelegationUpdateEvent) {
           _handleDelegationUpdate(event);
         }
+        if (event is SseWorkspaceChangedEvent) {
+          unawaited(_handleWorkspaceChanged(event));
+        }
         if (applied.finished) break;
       }
     } on ApiException catch (e) {
@@ -911,6 +920,9 @@ class ChatController extends Notifier<ChatState> {
         if (event is SseDelegationUpdateEvent) {
           _handleDelegationUpdate(event);
         }
+        if (event is SseWorkspaceChangedEvent) {
+          unawaited(_handleWorkspaceChanged(event));
+        }
 
         if (applied.finished) break;
       }
@@ -977,6 +989,19 @@ class ChatController extends Notifier<ChatState> {
     _streamCancel?.cancel('conversation_changed');
     _streamCancel = null;
     _streamingConversationId = null;
+  }
+
+  Future<void> _handleWorkspaceChanged(SseWorkspaceChangedEvent event) async {
+    if (event.entity == 'bot') {
+      await refreshCatalog();
+    }
+    try {
+      await ref
+          .read(roomsControllerProvider.notifier)
+          .handleWorkspaceChanged(event, refreshChatCatalog: false);
+    } catch (_) {
+      // Rooms controller may not be active in isolated unit tests.
+    }
   }
 
   void _handleDelegationUpdate(SseDelegationUpdateEvent event) {

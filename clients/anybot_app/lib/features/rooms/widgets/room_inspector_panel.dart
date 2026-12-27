@@ -7,17 +7,21 @@ import '../../chat/models/tool_approval.dart';
 import '../models/room_models.dart';
 import '../utils/room_helpers.dart';
 
-/// Collapsible right inspector panel for desktop >=840dp room views (AC-13.12).
+/// Collapsible right inspector panel for desktop >=840dp room views (AC-13.12, AC-14.14).
 class RoomInspectorPanel extends StatelessWidget {
   const RoomInspectorPanel({
     super.key,
     required this.room,
     required this.botMap,
     required this.messages,
+    this.workflows = const [],
     required this.pendingApprovals,
     required this.resolvingApprovalIds,
     required this.onClose,
     required this.onEditSettings,
+    this.onCreateWorkflow,
+    this.onEditWorkflow,
+    this.onDeleteWorkflow,
     required this.onApproveTool,
     required this.onDenyTool,
     required this.onDownloadFile,
@@ -26,10 +30,14 @@ class RoomInspectorPanel extends StatelessWidget {
   final RoomModel room;
   final Map<String, BotModel> botMap;
   final List<MessageModel> messages;
+  final List<WorkflowModel> workflows;
   final List<ToolApprovalModel> pendingApprovals;
   final Set<String> resolvingApprovalIds;
   final VoidCallback onClose;
   final VoidCallback onEditSettings;
+  final VoidCallback? onCreateWorkflow;
+  final void Function(WorkflowModel workflow)? onEditWorkflow;
+  final void Function(WorkflowModel workflow)? onDeleteWorkflow;
   final void Function(String approvalId) onApproveTool;
   final void Function(String approvalId) onDenyTool;
   final Future<void> Function(String fileId, String? fileName) onDownloadFile;
@@ -38,6 +46,7 @@ class RoomInspectorPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final leaderBotId = getRoomLeaderBotId(room);
 
     final filesById = <String, FileRecordModel>{};
     for (final msg in messages) {
@@ -93,8 +102,7 @@ class RoomInspectorPanel extends StatelessWidget {
                       final p = room.participants[i];
                       final r = resolveParticipant(p, botMap);
                       final accent = getBotAccent(p.botId, index: i);
-                      final isCoord = room.routingMode == 'coordinator' &&
-                          room.coordinatorBotId == p.botId;
+                      final isLeader = p.botId == leaderBotId;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Row(
@@ -122,12 +130,24 @@ class RoomInspectorPanel extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            if (isCoord)
-                              Text(
-                                'Coordinator',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: scheme.primary,
-                                ),
+                            if (isLeader)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.workspace_premium,
+                                    size: 13,
+                                    color: Colors.amber.shade700,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'Leader',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: Colors.amber.shade800,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
                               ),
                           ],
                         ),
@@ -136,18 +156,18 @@ class RoomInspectorPanel extends StatelessWidget {
                   ),
                 const Divider(height: 20),
                 Text(
-                  'Routing',
+                  'Team Settings',
                   style: theme.textTheme.labelMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${room.routingMode == 'coordinator' ? 'Coordinator' : 'Round Robin'} • Max ${room.maxBotTurns} bot turns',
+                  'Workflow budget: ${room.workflowMaxTurns} turns',
                   style: theme.textTheme.bodySmall,
                 ),
                 if (room.roomInstructions != null &&
-                    room.roomInstructions!.isNotEmpty) ...[
+                    room.roomInstructions!.trim().isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(
                     room.roomInstructions!,
@@ -156,6 +176,88 @@ class RoomInspectorPanel extends StatelessWidget {
                     ),
                   ),
                 ],
+                const Divider(height: 20),
+                Row(
+                  children: [
+                    Text(
+                      'Workflows (${workflows.length})',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (onCreateWorkflow != null)
+                      IconButton(
+                        key: const Key('inspector_new_workflow_button'),
+                        tooltip: 'New workflow',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.add, size: 18),
+                        onPressed: onCreateWorkflow,
+                      ),
+                  ],
+                ),
+                if (workflows.isEmpty)
+                  Text(
+                    'No workflows yet.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  )
+                else
+                  for (final wf in workflows)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.account_tree_outlined,
+                            size: 15,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  wf.isDefault
+                                      ? '${wf.name} (Default)'
+                                      : wf.name,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  '${wf.steps.length} ${wf.steps.length == 1 ? 'step' : 'steps'}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (onEditWorkflow != null)
+                            IconButton(
+                              tooltip: 'Edit workflow',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.edit_outlined, size: 15),
+                              onPressed: () => onEditWorkflow!(wf),
+                            ),
+                          if (onDeleteWorkflow != null)
+                            IconButton(
+                              tooltip: 'Delete workflow',
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(
+                                Icons.delete_outline,
+                                size: 15,
+                                color: scheme.error,
+                              ),
+                              onPressed: () => onDeleteWorkflow!(wf),
+                            ),
+                        ],
+                      ),
+                    ),
                 const Divider(height: 20),
                 Text(
                   'Pending Approvals (${pendingApprovals.length})',
@@ -166,45 +268,44 @@ class RoomInspectorPanel extends StatelessWidget {
                 const SizedBox(height: 6),
                 if (pendingApprovals.isEmpty)
                   Text(
-                    'No pending tool approvals.',
+                    'No pending approvals.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
                   )
                 else
-                  for (final a in pendingApprovals)
+                  for (final ap in pendingApprovals)
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
+                      elevation: 0,
+                      color: scheme.tertiaryContainer.withValues(alpha: 0.45),
                       child: Padding(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.all(8),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (a.botName != null && a.botName!.isNotEmpty)
-                              Text(
-                                a.botName!,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: getBotAccent(a.botId ?? a.botName)
-                                      .primary,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
                             Text(
-                              a.toolName,
+                              ap.toolName,
                               style: theme.textTheme.labelMedium?.copyWith(
-                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
+                            if (ap.botName != null)
+                              Text(
+                                ap.botName!,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
                             const SizedBox(height: 6),
                             Row(
                               children: [
                                 FilledButton(
-                                  onPressed:
-                                      resolvingApprovalIds.contains(a.id)
-                                          ? null
-                                          : () => onApproveTool(a.id),
+                                  onPressed: resolvingApprovalIds.contains(ap.id)
+                                      ? null
+                                      : () => onApproveTool(ap.id),
                                   style: FilledButton.styleFrom(
-                                    minimumSize: const Size(0, 32),
+                                    visualDensity: VisualDensity.compact,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
                                     ),
@@ -213,12 +314,11 @@ class RoomInspectorPanel extends StatelessWidget {
                                 ),
                                 const SizedBox(width: 6),
                                 OutlinedButton(
-                                  onPressed:
-                                      resolvingApprovalIds.contains(a.id)
-                                          ? null
-                                          : () => onDenyTool(a.id),
+                                  onPressed: resolvingApprovalIds.contains(ap.id)
+                                      ? null
+                                      : () => onDenyTool(ap.id),
                                   style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(0, 32),
+                                    visualDensity: VisualDensity.compact,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
                                     ),
