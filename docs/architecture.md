@@ -873,3 +873,58 @@ Adds (1) direct 1:1 bot-to-bot messaging/delegation (`delegate_to_bot`) and (2) 
     - `room_run_end.status` enum: `'completed' | 'stopped' | 'partial_error' | 'failed'`. If one bot turn errors in `round_robin`, emit `error` for that turn and mark run `'partial_error'` (or `'failed'` if 0 turns succeeded).
     - Sending a new user message while a room run is active returns `409 Conflict` (`"Room run already in progress"`). Editing room settings/participants mid-run takes effect on the next user message.
     - `GET /api/v1/rooms/{room_id}/stream?after_seq=...` replays missed SSE events using a monotonic per-room-run `seq` counter across all bot turns in the active run (stored in Redis stream/list with TTL 600s).
+
+---
+
+## 17. Milestone 5 — Default Bot, Teams & Workflows Architecture
+
+Implements `docs/requirements.md` §4.14 (`AC-14.1`–`AC-14.15`). Groups are the existing M4 rooms.
+
+### 17.1 Schema (Alembic `0005_m5_teams_workflows`)
+- **Default bot:** reuse `bots.is_default` (already one per user via partial unique index). The migration creates a default bot for every user lacking one, using the same defaults as `app/services/users.py`. `DELETE /api/v1/bots/{id}` on the default bot returns `409` (`default_bot_undeletable`). Duplicates are always `is_default=false`; no request schema accepts `is_default`.
+- **`management_audit`:** `id`, `user_id` (FK users CASCADE), `actor_bot_id` (FK bots SET NULL), `conversation_id` (FK conversations SET NULL), `message_id` (FK messages SET NULL), `action` (tool name), `target_type` (`bot`|`room`|`workflow`), `target_id` (UUID nullable), `before` (JSONB nullable), `after` (JSONB nullable), `created_at`. Never store secrets.
+- **`workflows`:** `id`, `user_id` (CASCADE), `room_id` (FK conversations CASCADE), `name` (120), `description` (text, when to use it), `rules` (text, how the team collaborates), `is_default` (bool; partial unique index on `room_id WHERE is_default`), `steps` (JSONB list), `created_at`, `updated_at`.
+  - Step object: `{"id": "<uuid>", "title": str, "bot_ids": [uuid, ...], "instructions": str, "mode": "sequential" | "parallel"}`. 1–20 steps, 1–10 bots per step. On write, every `bot_id` must be a current room participant (`422` otherwise).
+- **`conversations`:** `routing_mode` gains `'leader'`. Migration sets every room to `'leader'` and `coordinator_bot_id` to its existing coordinator or else its lowest-`position` participant. Add `workflow_max_turns INTEGER NOT NULL DEFAULT 20` (1..50).
+- **`messages`:** add `team_role VARCHAR(16) NULL` (`leader_plan` | `member` | `final_answer`), `workflow_id UUID NULL` (FK workflows SET NULL), `workflow_step_index INTEGER NULL`, `workflow_step_title VARCHAR(120) NULL`.
+- Downgrade must work on PostgreSQL 16 (map `'leader'` back to `'coordinator'`; use unprefixed constraint names).
+
+### 17.2 Default-bot management tools
+Registered only when `bot.is_default` is true and the run is an interactive, user-started chat or a room turn in which the default bot is the leader. Never in routines, delegated runs, or workflow member steps. Each tool re-checks `is_default` and `user_id` server-side at execution. There is no setting to enable them on other bots.
+- Read: `list_bots()`, `inspect_bot(bot, include?: [config, memories, conversations, routines, delegations, groups])`, `list_groups()`, `inspect_group(group)`, `list_workflows(group?)`.
+- Write: `create_bot(name, description?, system_prompt, provider_id?, model_id?, temperature?, enabled_tools?, execution_policy?)`, `update_bot(bot, ...fields)`, `delete_bot(bot)`, `create_group(title, members, leader?, instructions?)`, `add_group_member(group, bot)`, `remove_group_member(group, bot)`, `set_group_leader(group, bot)`, `create_workflow(group, name, description?, rules?, steps, is_default?)`, `update_workflow(workflow, ...fields)`, `delete_workflow(workflow)`.
+- References accept a UUID or a case-insensitive exact name; ambiguous names return `ambiguous_name` with candidates.
+- `create_bot` defaults provider/model to the default bot's. Providers and MCP servers must be ones the user can already use. `update_bot`/`delete_bot` cannot target the default bot itself.
+- Limits: at most `DEFAULT_BOT_MAX_CREATES_PER_RUN=5` bots per run and `DEFAULT_BOT_MAX_BOTS=50` bots per user for tool-created bots.
+- **Approval (overrides the looser wording of AC-14.7, as promised to the user):** every write tool requires Approve/Deny under `safe_reads_auto` and `approve_every`. Under `auto_all` writes run automatically, except `delete_bot`, `delete_workflow`, enabling `shell`, setting `auto_all`, and attaching MCP servers, which always require approval. Read tools never need approval.
+- Every successful write records `management_audit` and emits SSE `workspace_changed` `{entity: "bot"|"room"|"workflow", action: "created"|"updated"|"deleted", id}`.
+- The default bot gets an injected system-prompt section describing its role and a compact roster of the user's bots and groups.
+
+### 17.3 Leader routing
+- `RoomCreateRequest`/`RoomUpdateRequest` accept `leader_bot_id` (alias of `coordinator_bot_id`) and `workflow_max_turns`. `routing_mode` still accepts legacy `round_robin`/`coordinator` from older clients but always stores `'leader'`. `RoomOut` adds `leader_bot_id`, `workflow_max_turns`, `default_workflow_id`, and keeps `coordinator_bot_id` equal to `leader_bot_id`.
+- New rooms default the leader to the first participant. Removing or deleting the leader promotes the lowest-`position` remaining participant.
+- Every user message goes to the leader. `@mentions` do not change routing; the leader is told which members were mentioned and instructed to involve them.
+- Run phases:
+  1. **Leader turn** (`team_role=leader_plan`). The leader sees the roster, mentioned members and the group's workflows, and has leader-only tools `run_workflow(workflow?, start_step?)`, `assign_to_member(bot, task)` and `skip_workflow()`. These tools only schedule work for phase 2.
+  2. If nothing was scheduled and the group has a default workflow and the leader did not call `skip_workflow`, schedule the default workflow.
+  3. If still nothing is scheduled, the phase-1 message is relabeled `final_answer` and the run ends.
+  4. **Member work** (`team_role=member`): workflow steps in order, then ad-hoc assignments. Each member turn gets the user's request, workflow rules, step instructions and earlier outputs. `parallel` steps run members concurrently with the same inputs. Member turns do not enqueue `@mention` follow-ups and cannot use leader or management tools.
+  5. **Final answer** (`team_role=final_answer`): the leader writes the answer from all member outputs.
+- Removed or non-member bots in a step are skipped with a `notice`. A failed member turn stops the remaining steps; the leader's closing turn may call `run_workflow(start_step=...)` once to resume before the final answer.
+- Member turns count against `workflow_max_turns`, not `max_bot_turns`. Hitting the budget emits a `notice` and moves to the final answer. `max_bot_turns` no longer governs leader runs but remains in the API.
+- Stop cancels the active turn(s), including parallel ones, and all remaining work. No final answer is produced after Stop.
+- Member approvals surface in the room as in M4.
+
+### 17.4 REST and SSE contract
+- `GET /api/v1/rooms/{room_id}/workflows` -> `list[WorkflowOut]`
+- `POST /api/v1/rooms/{room_id}/workflows` -> `WorkflowOut`
+- `GET|PATCH|DELETE /api/v1/workflows/{workflow_id}` (`DELETE` -> 204)
+- `WorkflowOut`: `id, user_id, room_id, name, description, rules, is_default, steps, created_at, updated_at`. Setting `is_default=true` clears the previous default.
+- `GET /api/v1/management-audit?limit=50` -> `list[ManagementAuditOut]` newest first.
+- `MessageOut` adds `team_role`, `workflow_id`, `workflow_step_index`, `workflow_step_title`.
+- Room SSE: `turn_start`, `message_start` and `message_end` carry those four fields. New events: `workflow_start {workflow_id, workflow_name, total_steps}`, `workflow_step_start {workflow_id, step_index, step_title, mode, bot_ids}`, `workflow_step_end {workflow_id, step_index, status: completed|skipped|failed|stopped}`, `team_role_update {message_id, team_role}` (phase-1 relabel), and `workspace_changed`. All participate in the per-run `seq` replay. Parallel member tokens are keyed by `message_id`.
+- All endpoints are scoped to the owning user (`404` otherwise).
+
+### 17.5 Clients and tests
+- PWA and Flutter: default-bot badge and no delete action; leader badge and leader picker in room create/settings (replace the routing-mode selector); workflow list/editor/delete in room settings; workflow step progress; member contributions labeled with step; `final_answer` highlighted; management-action cards; refresh bot, room and workflow lists on `workspace_changed`.
+- Update M4 tests that assume round-robin or mention-only routing, and any test that deletes the default bot.

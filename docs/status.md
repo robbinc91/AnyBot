@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Milestone 4 COMPLETE (QA PASS, signed off, tagged `v0.4.0-m4`) — awaiting push approval
+**Current Phase:** Milestone 5 IN PROGRESS (Default Bot, Teams & Workflows). Milestone 4 `v0.4.0-m4` pushed to GitHub.
 **Last Updated:** 2026-12-26
 
 ## Completed
@@ -70,3 +70,13 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 - 2026-12-26: QA M2 initial run (`23716c2`) found 4 blockers (`BUG-M2-001`–`004`) + 1 observation (`OBS-M2-01`); fixed by DevOps (`a609f03`) and Backend (`8603d73`) and merged to `main` (`7173b20`).
 - 2026-12-26: QA M2 re-verification **PASS** (`9b2c3c4`, `docs/qa-report-m2.md`): 98/98 backend pytest + ruff clean, 58/58 frontend vitest + build clean, L1 clean Postgres 16 Docker Compose & sandbox hardening PASS, L2 11/11 live API/tool/security PASS, L3 8/8 Playwright E2E PASS, L4 33/33 M1 regression gate PASS; 0 open blockers. Tagged `v0.2.0-m2`.
 - 2026-12-26: Milestone 3 QA re-verification **PASS** (`c509d1e`, `docs/qa-report-m3.md`): `flutter analyze` 0 issues, 61/61 unit/widget tests, 10/10 live Postgres 16 API tests, 64.0 MB release Android APK verified, Windows multi-pane/shortcuts/MSIX CI verified, M1/M2 regression PASS (98/98 pytest, 58/58 Vitest); all 3 bugs (`BUG-M3-01`–`03`) + `OBS-M3-01` fixed. Tagged `v0.3.0-m3`.
+
+## Milestone 5 — Default Bot, Teams & Workflows (P1): Tasks
+
+| Task ID | Branch | Owner | Scope / ACs | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| M5-PM-1 | `pm/m5-requirements` | Product Manager | Milestone 5 requirements (`AC-14.1`–`AC-14.15`) in `docs/requirements.md` §4.14. | Done (merged) |
+| M5-BE-1 | `backend/m5-teams-workflows` | Backend Engineer | Alembic `0005`, default-bot protection and management tools, audit, workflows, leader routing. AC-14.1–14.13, 14.15 | In Progress |
+| M5-FE-1 | `frontend/m5-pwa-teams` | Frontend Engineer | PWA default bot, leader, workflows, team timeline. AC-14.14–14.15 | In Progress |
+| M5-FE-2 | `frontend/m5-flutter-teams` | Frontend Engineer | Flutter parity. AC-14.14–14.15 | Pending (after M5-FE-1) |
+| M5-QA-1 | `qa/m5-test-plan`, `qa/m5-test-suite` | QA Engineer | Test plan and verification. AC-14.1–14.15 | Phase 1 In Progress |
