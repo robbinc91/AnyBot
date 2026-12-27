@@ -13,7 +13,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.db.models import Message, ToolApproval
 from app.services.chat import wait_for_all_streams
-from app.services.management_tools import _handle_create_bot
+from app.services.management_tools import (
+    _handle_add_group_member,
+    _handle_create_bot,
+    _handle_create_group,
+    _handle_create_workflow,
+    _handle_delete_workflow,
+    _handle_inspect_group,
+    _handle_list_groups,
+    _handle_list_workflows,
+    _handle_remove_group_member,
+    _handle_set_group_leader,
+    _handle_update_group,
+    _handle_update_workflow,
+)
 from app.services.providers import set_transport_override
 from app.services.rooms import wait_for_all_room_runs
 from app.services.tools import ToolContext
@@ -1167,3 +1180,396 @@ async def test_workflow_parallel_failure_resume_budget_and_stop(client: AsyncCli
     end3 = [d for _, e, d in evs3 if e == "room_run_end"][0]
     assert end3["stopped"] is True
     assert not any(e == "turn_start" and d["team_role"] == "final_answer" for _, e, d in evs3)
+
+
+async def test_group_and_workflow_management_tools_membership_rules_and_audit(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """AC-14.3, AC-14.6, §17.6 #5, #6, #7: group/workflow tools, membership codes, audit."""
+    hdr, admin_tok, prov_id, default_bot = await _setup_user_with_provider(client)
+    other_hdr = await _create_second_user(client, admin_tok, "mgmt_other")
+    other_bots = (await client.get("/api/v1/bots", headers=other_hdr)).json()
+    other_default = next(b for b in other_bots if b["is_default"])
+    other_room = await client.post(
+        "/api/v1/rooms",
+        headers=other_hdr,
+        json={"title": "Foreign Group", "bot_ids": [other_default["id"]]},
+    )
+    # Other user's room may need 2 members; fall back to a second bot if creation failed.
+    if other_room.status_code != 201:
+        ob = (
+            await client.post("/api/v1/bots", headers=other_hdr, json={"name": "ForeignBot"})
+        ).json()
+        other_room = await client.post(
+            "/api/v1/rooms",
+            headers=other_hdr,
+            json={"title": "Foreign Group", "bot_ids": [other_default["id"], ob["id"]]},
+        )
+    assert other_room.status_code == 201, other_room.text
+    other_room = other_room.json()
+
+    members = []
+    for name in ("Alpha", "Beta", "Gamma", "Delta"):
+        members.append((await client.post("/api/v1/bots", headers=hdr, json={"name": name})).json())
+    alpha, beta, gamma, delta = members
+    def_conv = (
+        await client.post("/api/v1/conversations", headers=hdr, json={"bot_id": default_bot["id"]})
+    ).json()
+    uid = uuid.UUID(default_bot["user_id"])
+
+    def ctx() -> ToolContext:
+        return ToolContext(
+            db=db_session,
+            settings=get_settings(),
+            user_id=uid,
+            bot_id=uuid.UUID(default_bot["id"]),
+            conversation_id=uuid.UUID(def_conv["id"]),
+            message_id=uuid.uuid4(),
+            extra={},
+        )
+
+    async def audit_actions() -> list[str]:
+        rows = (await client.get("/api/v1/management-audit?limit=200", headers=hdr)).json()
+        return [r["action"] for r in rows]
+
+    # §17.6 #6: create_group needs 2..10 distinct members.
+    one = await _handle_create_group(ctx(), {"title": "Solo", "members": ["Alpha"]})
+    assert one.status == "error" and one.output["code"] == "min_participants_required"
+    dup = await _handle_create_group(ctx(), {"title": "Dup", "members": ["Alpha", alpha["id"]]})
+    assert dup.status == "error" and dup.output["code"] == "min_participants_required"
+    many_names = []
+    for i in range(11):
+        many_names.append(
+            (await client.post("/api/v1/bots", headers=hdr, json={"name": f"Extra{i}"})).json()[
+                "id"
+            ]
+        )
+    too_many = await _handle_create_group(ctx(), {"title": "Crowd", "members": many_names})
+    assert too_many.status == "error" and too_many.output["code"] == "max_participants_exceeded"
+    foreign = await _handle_create_group(
+        ctx(), {"title": "Leak", "members": ["Alpha", other_default["id"]]}
+    )
+    assert foreign.status == "error" and foreign.output["code"] == "not_found"
+    assert "create_group" not in await audit_actions()
+
+    created = await _handle_create_group(
+        ctx(),
+        {"title": "Build\x00 Team", "members": ["Alpha", "Beta"], "leader": "Beta"},
+    )
+    assert created.status == "done", created.output
+    groups = (await client.get("/api/v1/rooms", headers=hdr)).json()
+    group = next(g for g in groups if g["title"] == "Build Team")
+    assert group["leader_bot_id"] == beta["id"]
+    assert group["routing_mode"] == "leader"
+
+    listed = await _handle_list_groups(ctx(), {})
+    assert listed.status == "done"
+    assert "Foreign Group" not in json.dumps(listed.output)
+    inspected = await _handle_inspect_group(ctx(), {"group": "Build Team"})
+    assert inspected.status == "done"
+    foreign_inspect = await _handle_inspect_group(ctx(), {"group": other_room["id"]})
+    assert foreign_inspect.status == "error" and foreign_inspect.output["code"] == "not_found"
+
+    # §17.6 #5: membership tools reuse M4 participant error codes.
+    again = await _handle_add_group_member(ctx(), {"group": group["id"], "bot": "Alpha"})
+    assert again.status == "error" and again.output["code"] == "already_participant"
+    added = await _handle_add_group_member(ctx(), {"group": "Build Team", "bot": gamma["id"]})
+    assert added.status == "done", added.output
+    missing = await _handle_remove_group_member(ctx(), {"group": group["id"], "bot": delta["id"]})
+    assert missing.status == "error" and missing.output["code"] == "not_found"
+    not_leader = await _handle_set_group_leader(ctx(), {"group": group["id"], "bot": delta["id"]})
+    assert not_leader.status == "error" and not_leader.output["code"] == "invalid_coordinator"
+    leader = await _handle_set_group_leader(ctx(), {"group": group["id"], "bot": "Gamma"})
+    assert leader.status == "done", leader.output
+    after_leader = (await client.get(f"/api/v1/rooms/{group['id']}", headers=hdr)).json()
+    assert after_leader["leader_bot_id"] == gamma["id"]
+
+    # Removing the leader promotes the next member.
+    removed = await _handle_remove_group_member(ctx(), {"group": group["id"], "bot": "Gamma"})
+    assert removed.status == "done", removed.output
+    after_remove = (await client.get(f"/api/v1/rooms/{group['id']}", headers=hdr)).json()
+    assert after_remove["leader_bot_id"] in {alpha["id"], beta["id"]}
+    last = await _handle_remove_group_member(ctx(), {"group": group["id"], "bot": "Alpha"})
+    assert last.status == "error" and last.output["code"] == "min_participants_required"
+
+    updated = await _handle_update_group(
+        ctx(), {"group": group["id"], "title": "Build Squad", "instructions": "Ship\x00 it."}
+    )
+    assert updated.status == "done", updated.output
+    squad = (await client.get(f"/api/v1/rooms/{group['id']}", headers=hdr)).json()
+    assert squad["title"] == "Build Squad"
+    assert squad["room_instructions"] == "Ship it."
+
+    # Workflow management tools.
+    wf = await _handle_create_workflow(
+        ctx(),
+        {
+            "group": "Build Squad",
+            "name": "Release",
+            "is_default": True,
+            "steps": [
+                {"title": "Plan", "bot_ids": ["Alpha"], "mode": "sequential"},
+                {"title": "Build", "bot_ids": ["Alpha", "Beta"], "mode": "parallel"},
+            ],
+        },
+    )
+    assert wf.status == "done", wf.output
+    wfs = (await client.get(f"/api/v1/rooms/{group['id']}/workflows", headers=hdr)).json()
+    assert len(wfs) == 1 and wfs[0]["name"] == "Release" and wfs[0]["is_default"] is True
+    bad_step = await _handle_create_workflow(
+        ctx(),
+        {
+            "group": "Build Squad",
+            "name": "Bad",
+            "steps": [{"title": "X", "bot_ids": [delta["id"]]}],
+        },
+    )
+    assert bad_step.status == "error"
+    listed_wf = await _handle_list_workflows(ctx(), {"group": "Build Squad"})
+    assert listed_wf.status == "done" and "Release" in json.dumps(listed_wf.output)
+    upd_wf = await _handle_update_workflow(
+        ctx(), {"workflow": wfs[0]["id"], "name": "Release v2", "rules": "Be brief."}
+    )
+    assert upd_wf.status == "done", upd_wf.output
+    wf_after = (await client.get(f"/api/v1/workflows/{wfs[0]['id']}", headers=hdr)).json()
+    assert wf_after["name"] == "Release v2" and wf_after["rules"] == "Be brief."
+    deleted = await _handle_delete_workflow(ctx(), {"workflow": "Release v2"})
+    assert deleted.status == "done", deleted.output
+    assert (await client.get(f"/api/v1/workflows/{wfs[0]['id']}", headers=hdr)).status_code == 404
+
+    actions = await audit_actions()
+    for expected in (
+        "create_group",
+        "add_group_member",
+        "set_group_leader",
+        "remove_group_member",
+        "update_group",
+        "create_workflow",
+        "update_workflow",
+        "delete_workflow",
+    ):
+        assert expected in actions, (expected, actions)
+    # Failed writes are not audited (§17.6 #7).
+    assert actions.count("create_group") == 1
+    assert actions.count("remove_group_member") == 1
+    assert actions.count("create_workflow") == 1
+
+
+async def test_ambiguous_names_approve_every_and_update_group_approval(client: AsyncClient):
+    """§17.2 approval rule, approve_every, ambiguous_name, update_group under safe_reads_auto."""
+    hdr, _, prov_id, default_bot = await _setup_user_with_provider(client)
+    twin_a = (await client.post("/api/v1/bots", headers=hdr, json={"name": "Twin"})).json()
+    twin_b = (await client.post("/api/v1/bots", headers=hdr, json={"name": "Twin"})).json()
+    helper = (await client.post("/api/v1/bots", headers=hdr, json={"name": "Helper"})).json()
+    group = (
+        await client.post(
+            "/api/v1/rooms",
+            headers=hdr,
+            json={"title": "Pair", "bot_ids": [twin_a["id"], helper["id"]]},
+        )
+    ).json()
+    def_conv = (
+        await client.post("/api/v1/conversations", headers=hdr, json={"bot_id": default_bot["id"]})
+    ).json()
+
+    # Ambiguous bot name fails before any approval card.
+    step = 0
+
+    def ambiguous_llm(body: dict[str, Any]) -> bytes:
+        nonlocal step
+        step += 1
+        if step == 1:
+            return _openai_tool_call_sse("amb_1", "update_bot", {"bot": "Twin", "name": "Renamed"})
+        return _openai_text_sse("Ambiguous.")
+
+    set_transport_override(_make_mock_llm(ambiguous_llm))
+    r_amb = await client.post(
+        f"/api/v1/conversations/{def_conv['id']}/messages",
+        headers=hdr,
+        json={"content": "Rename Twin"},
+    )
+    evs = _parse_sse(r_amb.text)
+    assert not any(e == "tool_approval_required" for _, e, _ in evs)
+    assert [d for _, e, d in evs if e == "tool_call_result"][0]["output"][
+        "code"
+    ] == "ambiguous_name"
+    assert twin_b["id"]
+
+    # update_group under safe_reads_auto waits for approval (§17.2 / AC-14.7).
+    step = 0
+
+    def upd_llm(body: dict[str, Any]) -> bytes:
+        nonlocal step
+        step += 1
+        if step == 1:
+            return _openai_tool_call_sse(
+                "ug_safe", "update_group", {"group": "Pair", "instructions": "Careful."}
+            )
+        return _openai_text_sse("Updated.")
+
+    set_transport_override(_make_mock_llm(upd_llm))
+
+    async def _decide(action: str) -> dict[str, Any]:
+        for _ in range(80):
+            rows = (await client.get("/api/v1/approvals?status=pending", headers=hdr)).json()
+            if rows:
+                res = await client.post(f"/api/v1/approvals/{rows[0]['id']}/{action}", headers=hdr)
+                assert res.status_code == 200, res.text
+                return rows[0]
+            await asyncio.sleep(0.03)
+        raise AssertionError("Pending approval never appeared")
+
+    approver = asyncio.create_task(_decide("approve"))
+    r_upd = await client.post(
+        f"/api/v1/conversations/{def_conv['id']}/messages",
+        headers=hdr,
+        json={"content": "Update Pair instructions"},
+    )
+    row = await approver
+    assert row["tool_name"] == "update_group"
+    assert any(e == "tool_approval_required" for _, e, _ in _parse_sse(r_upd.text))
+    pair = (await client.get(f"/api/v1/rooms/{group['id']}", headers=hdr)).json()
+    assert pair["room_instructions"] == "Careful."
+
+    # approve_every: management writes still require approval.
+    await client.patch(
+        f"/api/v1/bots/{default_bot['id']}",
+        headers=hdr,
+        json={"execution_policy": "approve_every"},
+    )
+    step = 0
+
+    def create_llm(body: dict[str, Any]) -> bytes:
+        nonlocal step
+        step += 1
+        if step == 1:
+            return _openai_tool_call_sse(
+                "cb_every", "create_bot", {"name": "EveryBot", "system_prompt": "hi"}
+            )
+        return _openai_text_sse("Created.")
+
+    set_transport_override(_make_mock_llm(create_llm))
+    approver2 = asyncio.create_task(_decide("approve"))
+    r_every = await client.post(
+        f"/api/v1/conversations/{def_conv['id']}/messages",
+        headers=hdr,
+        json={"content": "Create EveryBot"},
+    )
+    row2 = await approver2
+    assert row2["tool_name"] == "create_bot"
+    assert any(e == "tool_approval_required" for _, e, _ in _parse_sse(r_every.text))
+    bots = (await client.get("/api/v1/bots", headers=hdr)).json()
+    assert any(b["name"] == "EveryBot" for b in bots)
+
+
+async def test_mentions_keep_leader_routing_and_sequential_multi_bot_order(client: AsyncClient):
+    """AC-14.12, §17.3: @mentions do not reroute; sequential step runs its bots in order."""
+    hdr, _, prov_id, _ = await _setup_user_with_provider(client)
+    leader = (
+        await client.post(
+            "/api/v1/bots",
+            headers=hdr,
+            json={
+                "name": "Lead",
+                "system_prompt": "ROLE:LEAD",
+                "provider_id": prov_id,
+                "model_id": "gpt-4o-mini",
+            },
+        )
+    ).json()
+    first = (
+        await client.post(
+            "/api/v1/bots",
+            headers=hdr,
+            json={
+                "name": "First",
+                "system_prompt": "ROLE:FIRST",
+                "provider_id": prov_id,
+                "model_id": "gpt-4o-mini",
+            },
+        )
+    ).json()
+    second = (
+        await client.post(
+            "/api/v1/bots",
+            headers=hdr,
+            json={
+                "name": "Second",
+                "system_prompt": "ROLE:SECOND",
+                "provider_id": prov_id,
+                "model_id": "gpt-4o-mini",
+            },
+        )
+    ).json()
+    room = (
+        await client.post(
+            "/api/v1/rooms",
+            headers=hdr,
+            json={
+                "title": "Seq Team",
+                "bot_ids": [leader["id"], first["id"], second["id"]],
+                "routing_mode": "leader",
+                "leader_bot_id": leader["id"],
+                "workflow_max_turns": 10,
+            },
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/rooms/{room['id']}/workflows",
+        headers=hdr,
+        json={
+            "name": "Seq Flow",
+            "is_default": True,
+            "steps": [
+                {
+                    "title": "Handoff",
+                    "bot_ids": [first["id"], second["id"]],
+                    "mode": "sequential",
+                }
+            ],
+        },
+    )
+
+    order: list[str] = []
+    leader_saw_mention = False
+
+    def seq_llm(body: dict[str, Any]) -> bytes:
+        nonlocal leader_saw_mention
+        sys_txt = " ".join(
+            m["content"] if isinstance(m["content"], str) else json.dumps(m["content"])
+            for m in body["messages"]
+            if m["role"] == "system"
+        )
+        if "ROLE:FIRST" in sys_txt:
+            order.append("first")
+            return _openai_text_sse("First finished.")
+        if "ROLE:SECOND" in sys_txt:
+            order.append("second")
+            assert "First finished." in sys_txt
+            return _openai_text_sse("Second finished.")
+        if "Synthesize the team's work" in sys_txt:
+            order.append("final")
+            return _openai_text_sse("Final.")
+        order.append("leader")
+        if "mentioned" in sys_txt.lower() and "Second" in sys_txt:
+            leader_saw_mention = True
+        return _openai_text_sse("Running the workflow.")
+
+    set_transport_override(_make_mock_llm(seq_llm))
+    resp = await client.post(
+        f"/api/v1/rooms/{room['id']}/messages",
+        headers=hdr,
+        json={"content": "@Second please handle this"},
+    )
+    assert resp.status_code == 200
+    await wait_for_all_room_runs()
+    assert order[0] == "leader"
+    assert order.index("first") < order.index("second") < order.index("final")
+    assert leader_saw_mention is True
+    evs = _parse_sse(resp.text)
+    starts = [d for _, e, d in evs if e == "turn_start"]
+    assert starts[0]["bot_id"] == leader["id"]
+    assert starts[0]["team_role"] == "leader_plan"
+    member_starts = [d for d in starts if d.get("team_role") == "member"]
+    assert [d["bot_id"] for d in member_starts] == [first["id"], second["id"]]
+    assert all(d["workflow_step_index"] == 0 for d in member_starts)

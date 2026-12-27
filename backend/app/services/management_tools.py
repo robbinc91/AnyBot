@@ -437,6 +437,7 @@ async def _handle_list_bots(ctx: ToolContext, _args: dict[str, Any]) -> ToolExec
 
 
 async def _handle_inspect_bot(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     _, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or user is None:
         return err  # type: ignore[return-value]
@@ -667,6 +668,7 @@ async def _handle_list_groups(ctx: ToolContext, _args: dict[str, Any]) -> ToolEx
 
 
 async def _handle_inspect_group(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     from app.services.rooms import get_room
 
     _, user, err = await _ensure_default_bot_context(ctx)
@@ -714,6 +716,7 @@ async def _handle_inspect_group(ctx: ToolContext, args: dict[str, Any]) -> ToolE
 
 
 async def _handle_list_workflows(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     _, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or user is None:
         return err  # type: ignore[return-value]
@@ -742,6 +745,7 @@ async def _validate_create_bot(
     ctx: ToolContext,
     args: dict[str, Any],
 ) -> tuple[BotCreateRequest | None, Bot | None, User | None, ToolExecutionOutput | None]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, err
@@ -889,11 +893,13 @@ async def _validate_create_bot(
 async def _pre_validate_create_bot(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, err = await _validate_create_bot(ctx, args)
     return err
 
 
 async def _handle_create_bot(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     lock = _get_user_lock(ctx.user_id)
     async with lock:
         await _acquire_user_db_lock(ctx.db, user_id=ctx.user_id)
@@ -933,6 +939,7 @@ async def _validate_update_bot(
 ) -> tuple[
     Bot | None, BotUpdateRequest | None, Bot | None, User | None, ToolExecutionOutput | None
 ]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, None, err
@@ -1028,11 +1035,13 @@ async def _validate_update_bot(
 async def _pre_validate_update_bot(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, _, err = await _validate_update_bot(ctx, args)
     return err
 
 
 async def _handle_update_bot(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     target, payload, actor, user, err = await _validate_update_bot(ctx, args)
     if err is not None or target is None or payload is None or actor is None or user is None:
         return err  # type: ignore[return-value]
@@ -1065,6 +1074,7 @@ async def _validate_delete_bot(
     ctx: ToolContext,
     args: dict[str, Any],
 ) -> tuple[Bot | None, Bot | None, User | None, ToolExecutionOutput | None]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, err
@@ -1084,11 +1094,13 @@ async def _validate_delete_bot(
 async def _pre_validate_delete_bot(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, err = await _validate_delete_bot(ctx, args)
     return err
 
 
 async def _handle_delete_bot(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     target, actor, user, err = await _validate_delete_bot(ctx, args)
     if err is not None or target is None or actor is None or user is None:
         return err  # type: ignore[return-value]
@@ -1125,6 +1137,7 @@ async def _validate_create_group(
     ctx: ToolContext,
     args: dict[str, Any],
 ) -> tuple[RoomCreateRequest | None, Bot | None, User | None, ToolExecutionOutput | None]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, err
@@ -1194,11 +1207,13 @@ async def _validate_create_group(
 async def _pre_validate_create_group(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, err = await _validate_create_group(ctx, args)
     return err
 
 
 async def _handle_create_group(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     from app.services.rooms import create_room
 
     payload, actor, user, err = await _validate_create_group(ctx, args)
@@ -1244,6 +1259,7 @@ async def _validate_update_group(
     User | None,
     ToolExecutionOutput | None,
 ]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, None, err
@@ -1295,11 +1311,13 @@ async def _validate_update_group(
 async def _pre_validate_update_group(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, _, err = await _validate_update_group(ctx, args)
     return err
 
 
 async def _handle_update_group(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     from app.services.rooms import update_room
 
     room, payload, actor, user, err = await _validate_update_group(ctx, args)
@@ -1342,6 +1360,7 @@ async def _validate_add_group_member(
     ctx: ToolContext,
     args: dict[str, Any],
 ) -> tuple[Conversation | None, Bot | None, Bot | None, User | None, ToolExecutionOutput | None]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, None, err
@@ -1385,11 +1404,13 @@ async def _validate_add_group_member(
 async def _pre_validate_add_group_member(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, _, err = await _validate_add_group_member(ctx, args)
     return err
 
 
 async def _handle_add_group_member(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     from app.services.rooms import add_room_participant, get_room
 
     room, bot, actor, user, err = await _validate_add_group_member(ctx, args)
@@ -1430,6 +1451,7 @@ async def _validate_remove_group_member(
     ctx: ToolContext,
     args: dict[str, Any],
 ) -> tuple[Conversation | None, Bot | None, Bot | None, User | None, ToolExecutionOutput | None]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, None, err
@@ -1467,6 +1489,7 @@ async def _validate_remove_group_member(
 async def _pre_validate_remove_group_member(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, _, err = await _validate_remove_group_member(ctx, args)
     return err
 
@@ -1474,6 +1497,7 @@ async def _pre_validate_remove_group_member(
 async def _handle_remove_group_member(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     from app.services.rooms import get_room, remove_room_participant
 
     room, bot, actor, user, err = await _validate_remove_group_member(ctx, args)
@@ -1518,6 +1542,7 @@ async def _validate_set_group_leader(
     ctx: ToolContext,
     args: dict[str, Any],
 ) -> tuple[Conversation | None, Bot | None, Bot | None, User | None, ToolExecutionOutput | None]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, None, err
@@ -1550,11 +1575,13 @@ async def _validate_set_group_leader(
 async def _pre_validate_set_group_leader(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, _, err = await _validate_set_group_leader(ctx, args)
     return err
 
 
 async def _handle_set_group_leader(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     from app.services.rooms import update_room
 
     room, bot, actor, user, err = await _validate_set_group_leader(ctx, args)
@@ -1604,6 +1631,7 @@ async def _validate_create_workflow(
     User | None,
     ToolExecutionOutput | None,
 ]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, None, err
@@ -1634,11 +1662,13 @@ async def _validate_create_workflow(
 async def _pre_validate_create_workflow(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, _, err = await _validate_create_workflow(ctx, args)
     return err
 
 
 async def _handle_create_workflow(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     room, payload, actor, user, err = await _validate_create_workflow(ctx, args)
     if err is not None or room is None or payload is None or actor is None or user is None:
         return err  # type: ignore[return-value]
@@ -1676,6 +1706,7 @@ async def _validate_update_workflow(
     User | None,
     ToolExecutionOutput | None,
 ]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, None, err
@@ -1716,11 +1747,13 @@ async def _validate_update_workflow(
 async def _pre_validate_update_workflow(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, _, err = await _validate_update_workflow(ctx, args)
     return err
 
 
 async def _handle_update_workflow(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     wf, payload, actor, user, err = await _validate_update_workflow(ctx, args)
     if err is not None or wf is None or payload is None or actor is None or user is None:
         return err  # type: ignore[return-value]
@@ -1753,6 +1786,7 @@ async def _validate_delete_workflow(
     ctx: ToolContext,
     args: dict[str, Any],
 ) -> tuple[Workflow | None, Bot | None, User | None, ToolExecutionOutput | None]:
+    args = strip_null_bytes(args)
     actor, user, err = await _ensure_default_bot_context(ctx)
     if err is not None or actor is None or user is None:
         return None, None, None, err
@@ -1765,11 +1799,13 @@ async def _validate_delete_workflow(
 async def _pre_validate_delete_workflow(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
+    args = strip_null_bytes(args)
     _, _, _, err = await _validate_delete_workflow(ctx, args)
     return err
 
 
 async def _handle_delete_workflow(ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+    args = strip_null_bytes(args)
     wf, actor, user, err = await _validate_delete_workflow(ctx, args)
     if err is not None or wf is None or actor is None or user is None:
         return err  # type: ignore[return-value]
