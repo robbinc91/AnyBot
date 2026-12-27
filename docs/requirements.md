@@ -21,7 +21,8 @@ To deliver a working, testable product early while covering every requested feat
 - **Milestone 1 (P0 — Core Platform & PWA MVP)** *(Completed — `v0.1.0-m1`)*: Multi-user auth, LLM provider management (cloud + local), custom bots/agents, streaming chat, file uploads, Docker deployment, and installable PWA.
 - **Milestone 2 (P0 — Agentic Capabilities)** *(Completed — `v0.2.0-m2`)*: Persistent memory, sandboxed server-side tool/shell execution, web search & fetch, scheduled routines, and MCP integrations.
 - **Milestone 3 (P1 — Native Clients)** *(Completed — `v0.3.0-m3`)*: Native Android client first, then native Windows desktop client, with full M1+M2 feature parity against the self-hosted `/api/v1` backend.
-- **Milestone 4 (P1 — Multi-Bot Collaboration)** *(In Progress)*: Direct bot-to-bot messaging/delegation tools and multi-bot group chat rooms within a user's workspace, across backend, PWA, and Flutter native clients.
+- **Milestone 4 (P1 — Multi-Bot Collaboration)** *(Completed — `v0.4.0-m4`)*: Direct bot-to-bot messaging/delegation tools and multi-bot group chat rooms within a user's workspace, across backend, PWA, and Flutter native clients.
+- **Milestone 5 (P1 — Default Bot, Teams & Workflows)** *(In Progress)*: A single default bot per user that oversees and manages all other bots, is the only bot that can create bots, creates groups and workflows, and designates team leaders; each group's leader receives user requests and gives the answer.
 - **Backlog (P2 — Future Enhancements):** Voice input/output & live voice calls, push notifications via WebPush/FCM, usage/cost dashboards.
 
 ---
@@ -237,6 +238,39 @@ To deliver a working, testable product early while covering every requested feat
 - [ ] **AC-13.11 (PWA Group Rooms & Delegation UI):** The web PWA (`frontend/`) supports room CRUD and participant/routing settings, `@` mention autocomplete in the room composer, bot-attributed streaming messages, inline Stop and tool-approval cards, delegation cards in 1:1 and room chats, and bot-collaboration settings in the Bot editor.
 - [ ] **AC-13.12 (Flutter Native Client Parity — Android & Windows):** The Flutter app (`clients/anybot_app/`) provides full Milestone 4 parity on both Android (adaptive mobile layout) and Windows (multi-pane desktop layout + keyboard shortcuts): room CRUD, participant/routing configuration, `@` mention picker, bot-attributed streaming & re-attach, Stop control, files/tool approvals in rooms, delegation cards, and bot-collaboration settings.
 - [ ] **AC-13.13 (M1–M3 Regression Safety):** Existing 1:1 chats, single-bot routines, memories, files, MCP servers, and M1–M3 API/client behaviors remain backward-compatible with zero regressions across backend, PWA, and Flutter automated test suites.
+
+---
+
+### 4.14 Default Bot, Teams & Workflows (Milestone 5 — P1)
+
+**User Stories:**
+- As a User, I want one default bot that knows about and manages all my other bots, so I can organize my assistants by talking to it.
+- As a User, I want to ask the default bot to create a new bot, form a group, add bots to it, and name that group's leader.
+- As a User, I want the default bot to define a workflow that sets how a team works and in what order its members act.
+- As a User, when I write in a group, I want that group's leader to take my request, run the team, and give me the answer.
+
+#### 4.14.1 Default Bot
+- [ ] **AC-14.1 (Exactly One Default Bot):** Every user has exactly one default bot (`is_default = true`), created with the account. The migration restores one for any existing user who no longer has one. The default bot cannot be deleted through the API or UI, duplicating it produces an ordinary bot, and no bot can grant or transfer the default role.
+- [ ] **AC-14.2 (Oversight of Other Bots):** The default bot can list and inspect every bot owned by the same user: configuration (name, description, system prompt, provider/model, enabled tools, execution policy), bot-specific memories, recent conversation history, routines, delegation history, and group memberships. It can also list and inspect all of that user's groups and workflows. Provider API keys and MCP secrets are never exposed.
+- [ ] **AC-14.3 (Management of Other Bots):** The default bot can update another bot's name, description, system prompt, provider/model, temperature, enabled tools, and execution policy, and can delete another bot. Deleting a bot always requires the user's explicit Approve/Deny confirmation.
+- [ ] **AC-14.4 (Exclusive Bot Creation):** Only the default bot has a `create_bot` tool. It creates a new bot under the same user with a name, description, system prompt, optional provider/model (defaulting to the default bot's provider and model), and enabled tools, and returns the new bot's ID and name. Creation is limited to a configurable maximum per user message (default `5`) and a configurable cap on bots created by the default bot per user (default `50`); exceeding either returns a clear error. The user can still create bots manually in the UI.
+- [ ] **AC-14.5 (Privilege Enforcement):** All default-bot management tools (AC-14.2–AC-14.4, AC-14.6, AC-14.8) are available only to the default bot and are enforced server-side; no other bot can be given them through settings, the API, or tool arguments. They act only on the same user's data. They run only in an interactive chat the user started, and are unavailable during routines and delegated runs.
+- [ ] **AC-14.6 (Group Creation, Membership & Leader Assignment):** The default bot can create a group (room) with a title, instructions, and members; edit its title and instructions; add or remove members; and designate or change the group's leader. The leader must be a member of that group. A group may contain the default bot itself, which may also be its leader.
+- [ ] **AC-14.7 (Approval & Audit for Management Actions):** Creating or updating a bot, creating a group, changing membership or leader, and creating or changing a workflow follow the default bot's execution policy: with `safe_reads_auto` they run when the user asks in chat, and with `approve_every` each one waits for Approve/Deny. Deleting a bot or a workflow, and granting shell access or `auto_all` to another bot, always require approval regardless of policy. Every management action is shown in the chat as a tool-call card and persisted in an audit log (action, target, before/after summary, timestamp).
+
+#### 4.14.2 Workflows
+- [ ] **AC-14.8 (Workflow Definition):** The default bot can create, view, edit, and delete workflows for a group. A workflow has a name, a description of when to use it, overall working rules (how the team collaborates), and an ordered list of steps. Each step names one or more member bots, the instructions for that step, and whether its members work in sequence or in parallel. A group can have several workflows, one of which may be marked as its default.
+- [ ] **AC-14.9 (Workflow Execution):** When a request matches a workflow, or the group has a default workflow, the leader runs the steps in the defined order. Each step receives the user's request and the outputs of earlier steps. The leader may choose a different workflow of that group, or none, when the request calls for it. Steps that reference a removed bot are skipped with a visible notice.
+- [ ] **AC-14.10 (Workflow Limits & Stop):** Workflow runs have their own configurable step budget (default `20` member turns per user message) separate from the M4 room turn cap. Stop cancels the running step and all remaining steps. A failed step is reported to the leader, which decides whether to continue or report the failure.
+
+#### 4.14.3 Team Leader
+- [ ] **AC-14.11 (One Leader per Group):** Every group has exactly one leader, chosen from its members. New groups use leader routing by default. Existing groups are migrated to leader routing, using their coordinator or, if none, their first member. If the leader is removed or deleted, the next remaining member becomes leader.
+- [ ] **AC-14.12 (Leader Receives Requests and Answers):** Every user message in a group goes to the leader. The leader decides how to handle it, assigns work to members through a workflow or delegation, and writes the final answer to the user. Members do not reply to the user on their own. If the user `@mentions` a member, the leader still receives the message and is instructed to involve that member.
+- [ ] **AC-14.13 (Visible Team Work):** Members' contributions appear in the group timeline attributed to each member and to their workflow step, and the leader's final answer is clearly marked as the answer. Tool approvals requested by members still surface to the user in the group.
+
+#### 4.14.4 Client Parity & Regression Safety
+- [ ] **AC-14.14 (PWA and Flutter Parity):** Both the PWA and the Flutter client (Android and Windows) identify the default bot, hide its delete action, show the leader of each group and let the user change it, list, view, edit, and delete workflows, render workflow step progress and management-action cards, and refresh the bot and group lists after the default bot changes them.
+- [ ] **AC-14.15 (Regression Safety):** Existing 1:1 chats, delegation, routines, memories, files, and MCP behavior keep working. M4 room tests that assume round-robin or mention-only routing are updated to the leader-routing behavior defined here.
 
 ---
 
