@@ -36,7 +36,11 @@ import type {
   RoomCreateInput,
   RoomUpdateInput,
   RoutineUpdateInput,
+  ManagementAuditRecord,
   StopGenerationResponse,
+  Workflow,
+  WorkflowCreateInput,
+  WorkflowUpdateInput,
   SystemHealth,
   ToolApproval,
   User,
@@ -480,4 +484,33 @@ export const roomsApi = {
     apiFetch<StopGenerationResponse>(`/api/v1/rooms/${encodeURIComponent(roomId)}/stop`, {
       method: 'POST',
     }),
+}
+
+// ---- Milestone 5: Workflows & Management Audit (§17.4) ----
+export const workflowsApi = {
+  listByRoom: (roomId: string) =>
+    apiFetch<Workflow[]>(`/api/v1/rooms/${encodeURIComponent(roomId)}/workflows`),
+  create: (roomId: string, body: WorkflowCreateInput) =>
+    apiFetch<Workflow>(`/api/v1/rooms/${encodeURIComponent(roomId)}/workflows`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  get: (workflowId: string) =>
+    apiFetch<Workflow>(`/api/v1/workflows/${encodeURIComponent(workflowId)}`),
+  update: (workflowId: string, body: WorkflowUpdateInput) =>
+    apiFetch<Workflow>(`/api/v1/workflows/${encodeURIComponent(workflowId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  delete: (workflowId: string) =>
+    apiFetch<void>(`/api/v1/workflows/${encodeURIComponent(workflowId)}`, {
+      method: 'DELETE',
+    }),
+}
+
+export const managementAuditApi = {
+  list: (limit = 50) =>
+    apiFetch<ManagementAuditRecord[]>(
+      `/api/v1/management-audit?limit=${encodeURIComponent(String(limit))}`,
+    ),
 }

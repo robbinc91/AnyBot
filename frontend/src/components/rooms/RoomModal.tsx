@@ -3,8 +3,8 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle } from 'lucide-react'
 import { botsApi, roomsApi } from '../../api/endpoints'
-import type { Room, RoomRoutingMode } from '../../types/api'
-import { getBotAccent } from '../../lib/rooms'
+import type { Room } from '../../types/api'
+import { getBotAccent, getRoomLeaderBotId } from '../../lib/rooms'
 import { useUiStore } from '../../stores/uiStore'
 import { BotAvatar } from '../common/BotAvatar'
 import { Badge } from '../ui/Badge'
@@ -37,13 +37,10 @@ function RoomModalForm({
     editingRoom ? editingRoom.participants.map((p) => p.bot_id) : [],
   )
   const [instructions, setInstructions] = useState(editingRoom?.room_instructions ?? '')
-  const [routingMode, setRoutingMode] = useState<RoomRoutingMode>(
-    editingRoom?.routing_mode ?? 'round_robin',
+  const [leaderBotId, setLeaderBotId] = useState(getRoomLeaderBotId(editingRoom) ?? '')
+  const [workflowMaxTurns, setWorkflowMaxTurns] = useState(
+    editingRoom?.workflow_max_turns ?? 20,
   )
-  const [coordinatorBotId, setCoordinatorBotId] = useState(
-    editingRoom?.coordinator_bot_id ?? '',
-  )
-  const [maxBotTurns, setMaxBotTurns] = useState(editingRoom?.max_bot_turns ?? 5)
   const [error, setError] = useState<string | null>(null)
 
   const selectedBots = useMemo(() => {
@@ -51,33 +48,32 @@ function RoomModalForm({
     return bots.filter((b) => set.has(b.id))
   }, [bots, selectedBotIds])
 
-  const effectiveCoordinatorId = useMemo(() => {
-    if (routingMode !== 'coordinator') return ''
-    if (coordinatorBotId && selectedBotIds.includes(coordinatorBotId)) {
-      return coordinatorBotId
+  const effectiveLeaderId = useMemo(() => {
+    if (leaderBotId && selectedBotIds.includes(leaderBotId)) {
+      return leaderBotId
     }
     return selectedBotIds[0] ?? ''
-  }, [coordinatorBotId, routingMode, selectedBotIds])
+  }, [leaderBotId, selectedBotIds])
 
   const saveMutation = useMutation({
     mutationFn: () => {
-      const clampedTurns = Math.min(10, Math.max(1, Math.round(Number(maxBotTurns) || 5)))
+      const clampedBudget = Math.min(50, Math.max(1, Math.round(Number(workflowMaxTurns) || 20)))
       if (editingRoom) {
         return roomsApi.update(editingRoom.id, {
           title: title.trim(),
           room_instructions: instructions.trim() || null,
-          routing_mode: routingMode,
-          coordinator_bot_id: routingMode === 'coordinator' ? effectiveCoordinatorId || null : null,
-          max_bot_turns: clampedTurns,
+          routing_mode: 'leader',
+          leader_bot_id: effectiveLeaderId || null,
+          workflow_max_turns: clampedBudget,
         })
       }
       return roomsApi.create({
         title: title.trim(),
         bot_ids: selectedBotIds,
         room_instructions: instructions.trim() || null,
-        routing_mode: routingMode,
-        coordinator_bot_id: routingMode === 'coordinator' ? effectiveCoordinatorId || null : null,
-        max_bot_turns: clampedTurns,
+        routing_mode: 'leader',
+        leader_bot_id: effectiveLeaderId || null,
+        workflow_max_turns: clampedBudget,
       })
     },
     onSuccess: (room) => {
@@ -110,12 +106,16 @@ function RoomModalForm({
       setError('Select at least 2 bots to create a group room.')
       return
     }
-    if (!Number.isFinite(Number(maxBotTurns)) || Number(maxBotTurns) < 1 || Number(maxBotTurns) > 10) {
-      setError('Max bot turns must be between 1 and 10.')
+    if (
+      !Number.isFinite(Number(workflowMaxTurns)) ||
+      Number(workflowMaxTurns) < 1 ||
+      Number(workflowMaxTurns) > 50
+    ) {
+      setError('Workflow step budget must be between 1 and 50.')
       return
     }
-    if (routingMode === 'coordinator' && !effectiveCoordinatorId) {
-      setError('Select a coordinator bot from the room participants.')
+    if (!effectiveLeaderId) {
+      setError('Select a team leader from the room participants.')
       return
     }
     saveMutation.mutate()
@@ -203,45 +203,11 @@ function RoomModalForm({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <Label htmlFor="room-routing-mode">Default routing mode</Label>
+          <Label htmlFor="room-leader">Team leader</Label>
           <Select
-            id="room-routing-mode"
-            value={routingMode}
-            onChange={(e) => setRoutingMode(e.target.value as RoomRoutingMode)}
-            className="mt-1"
-          >
-            <option value="round_robin">Round-robin (all bots in order)</option>
-            <option value="coordinator">Coordinator (single lead bot)</option>
-          </Select>
-          <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-            Explicit @mentions always override default routing.
-          </p>
-        </div>
-
-        <div>
-          <Label htmlFor="room-max-turns">Max bot turns (1–10)</Label>
-          <Input
-            id="room-max-turns"
-            type="number"
-            min={1}
-            max={10}
-            value={maxBotTurns}
-            onChange={(e) => setMaxBotTurns(Number(e.target.value))}
-            className="mt-1"
-          />
-          <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-            Loop guard per user message (default 5, hard ceiling 10).
-          </p>
-        </div>
-      </div>
-
-      {routingMode === 'coordinator' && (
-        <div>
-          <Label htmlFor="room-coordinator">Coordinator bot</Label>
-          <Select
-            id="room-coordinator"
-            value={effectiveCoordinatorId}
-            onChange={(e) => setCoordinatorBotId(e.target.value)}
+            id="room-leader"
+            value={effectiveLeaderId}
+            onChange={(e) => setLeaderBotId(e.target.value)}
             disabled={selectedBots.length === 0}
             className="mt-1"
           >
@@ -255,8 +221,27 @@ function RoomModalForm({
               ))
             )}
           </Select>
+          <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+            Receives requests, coordinates the team, and writes the final answer.
+          </p>
         </div>
-      )}
+
+        <div>
+          <Label htmlFor="room-workflow-max-turns">Workflow step budget (1–50)</Label>
+          <Input
+            id="room-workflow-max-turns"
+            type="number"
+            min={1}
+            max={50}
+            value={workflowMaxTurns}
+            onChange={(e) => setWorkflowMaxTurns(Number(e.target.value))}
+            className="mt-1"
+          />
+          <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+            Max member turns per user message (default 20, hard ceiling 50).
+          </p>
+        </div>
+      </div>
 
       <FieldError message={error} />
 
@@ -288,8 +273,8 @@ export function RoomModal({ open, editingRoom = null, onClose, onSaved }: RoomMo
       title={editingRoom ? 'Edit Group Room' : 'Create Group Room'}
       description={
         editingRoom
-          ? 'Update room instructions, routing mode, or max bot turns. Message history is preserved.'
-          : 'Bring 2 or more of your bots into a shared conversation with @mentions and turn routing.'
+          ? 'Update room instructions, team leader, or workflow step budget. Message history is preserved.'
+          : 'Bring 2 or more of your bots into a team led by a designated leader bot.'
       }
       maxWidthClass="max-w-xl"
     >

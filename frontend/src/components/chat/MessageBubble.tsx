@@ -1,9 +1,10 @@
-import { AlertTriangle, Square, User as UserIcon } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Crown, GitBranch, Square, User as UserIcon } from 'lucide-react'
 import type { Bot, DelegationRecord, FileRecord, Message } from '../../types/api'
-import type { BotAccent } from '../../lib/rooms'
+import { isManagementTool, type BotAccent } from '../../lib/rooms'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ToolCallCard } from './ToolCallCard'
 import { DelegationCard } from './DelegationCard'
+import { ManagementActionCard } from './ManagementActionCard'
 import { FileAttachmentCard } from './FileAttachment'
 import { Badge } from '../ui/Badge'
 import { BotAvatar } from '../common/BotAvatar'
@@ -14,6 +15,7 @@ export interface MessageBubbleProps {
   botAvatar?: string | null
   botAccent?: BotAccent
   showBotBadge?: boolean
+  isLeader?: boolean
   botMap?: Map<string, Bot>
   delegationsById?: Map<string, DelegationRecord>
   attachedFiles?: FileRecord[]
@@ -25,12 +27,22 @@ export interface MessageBubbleProps {
   ) => void
 }
 
+function formatStepLabel(stepIndex?: number | null, stepTitle?: string | null): string | null {
+  const hasIndex = typeof stepIndex === 'number' && Number.isFinite(stepIndex) && stepIndex >= 0
+  const cleanTitle = stepTitle?.trim() || null
+  if (hasIndex && cleanTitle) return `Step ${stepIndex + 1} · ${cleanTitle}`
+  if (hasIndex) return `Step ${stepIndex + 1}`
+  if (cleanTitle) return cleanTitle
+  return null
+}
+
 export function MessageBubble({
   message,
   botName = 'Assistant',
   botAvatar,
   botAccent,
   showBotBadge = false,
+  isLeader = false,
   botMap,
   delegationsById,
   attachedFiles = [],
@@ -40,6 +52,10 @@ export function MessageBubble({
   const isStreaming = message.status === 'streaming' || message.status === 'pending'
   const files = message.files && message.files.length > 0 ? message.files : attachedFiles
   const resolvedBotName = message.sender_bot_name || botName
+  const isFinalAnswer = !isUser && message.team_role === 'final_answer'
+  const isLeaderPlan = !isUser && message.team_role === 'leader_plan'
+  const isMemberContribution = !isUser && message.team_role === 'member'
+  const stepLabel = formatStepLabel(message.workflow_step_index, message.workflow_step_title)
 
   if (message.role === 'system') {
     return (
@@ -54,6 +70,7 @@ export function MessageBubble({
       data-testid={`message-${message.role}`}
       data-message-id={message.id}
       data-sender-bot-id={message.sender_bot_id ?? undefined}
+      data-team-role={message.team_role ?? undefined}
       className={`flex w-full gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
     >
       {!isUser && (
@@ -76,14 +93,34 @@ export function MessageBubble({
             <span className="font-medium text-slate-700 dark:text-slate-300">You</span>
           ) : showBotBadge && botAccent ? (
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${botAccent.badge}`}
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${botAccent.badge}`}
             >
+              {isLeader && <Crown className="h-3 w-3 shrink-0" aria-label="Team leader" />}
               {resolvedBotName}
             </span>
           ) : (
             <span className={`font-medium ${botAccent?.name ?? 'text-slate-700 dark:text-slate-300'}`}>
               {resolvedBotName}
             </span>
+          )}
+          {isFinalAnswer && (
+            <Badge tone="emerald" className="font-semibold">
+              <CheckCircle2 className="h-3 w-3" />
+              Final Answer
+            </Badge>
+          )}
+          {isLeaderPlan && <Badge tone="indigo">Leader Plan</Badge>}
+          {isMemberContribution && (
+            <Badge tone="sky">
+              <GitBranch className="h-3 w-3" />
+              {stepLabel ?? 'Member Contribution'}
+            </Badge>
+          )}
+          {!isMemberContribution && !isFinalAnswer && !isLeaderPlan && stepLabel && (
+            <Badge tone="slate">
+              <GitBranch className="h-3 w-3" />
+              {stepLabel}
+            </Badge>
           )}
           {!isUser && message.model_id && (
             <span className="font-mono text-[10px] opacity-80">{message.model_id}</span>
@@ -111,9 +148,11 @@ export function MessageBubble({
           className={`w-full rounded-2xl px-4 py-2.5 ${
             isUser
               ? 'bg-indigo-600 text-white dark:bg-indigo-500'
-              : `border border-slate-200 bg-white text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 ${
-                  showBotBadge && botAccent ? `border-l-4 ${botAccent.border}` : ''
-                }`
+              : isFinalAnswer
+                ? 'border border-emerald-300 border-l-4 border-l-emerald-500 bg-emerald-50/40 text-slate-900 shadow-sm ring-1 ring-emerald-200/80 dark:border-emerald-800 dark:border-l-emerald-400 dark:bg-emerald-950/30 dark:text-slate-100 dark:ring-emerald-900/60'
+                : `border border-slate-200 bg-white text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 ${
+                    showBotBadge && botAccent ? `border-l-4 ${botAccent.border}` : ''
+                  }`
           }`}
         >
           {isUser ? (
@@ -137,6 +176,22 @@ export function MessageBubble({
                           botMap={botMap}
                           callerBotName={showBotBadge ? resolvedBotName : tc.bot_name}
                           callerBotAccent={showBotBadge ? botAccent : undefined}
+                        />
+                      )
+                    }
+                    if (isManagementTool(tc.name)) {
+                      return (
+                        <ManagementActionCard
+                          key={tc.id}
+                          toolCall={tc}
+                          botName={showBotBadge ? resolvedBotName : tc.bot_name}
+                          botAccent={showBotBadge ? botAccent : undefined}
+                          onApprovalDecision={
+                            onApprovalDecision
+                              ? (toolCallId, approvalId, decision) =>
+                                  onApprovalDecision(message.id, toolCallId, approvalId, decision)
+                              : undefined
+                          }
                         />
                       )
                     }

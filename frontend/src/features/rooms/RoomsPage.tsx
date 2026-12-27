@@ -1,7 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Crown, Plus, Repeat, Settings2, Square, Users, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Crown,
+  GitBranch,
+  Loader2,
+  Plus,
+  Settings2,
+  SkipForward,
+  Square,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react'
 import {
   adminApi,
   approvalsApi,
@@ -16,12 +29,15 @@ import type {
   Message,
   SseEvent,
   SseTurnStartEvent,
+  WorkflowStepEndStatus,
+  WorkflowStepMode,
 } from '../../types/api'
 import { useAuthStore } from '../../stores/authStore'
 import { useUiStore } from '../../stores/uiStore'
 import { DEFAULT_MAX_UPLOAD_BYTES, formatRelativeTime } from '../../lib/format'
 import {
   getBotAccent,
+  getRoomLeaderBotId,
   mergeMessages,
   resolveParticipant,
   upsertToolCall,
@@ -84,8 +100,8 @@ function RoomsIndexView() {
                 Multi-Bot Group Rooms
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
-                Add 2 or more of your bots to a shared conversation, @mention specific bots or let
-                them collaborate by round-robin or coordinator routing.
+                Add 2 or more of your bots to a team led by a designated leader bot, with optional
+                ordered workflows and @mentions.
               </p>
               <Button className="mt-5" variant="primary" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4" />
@@ -98,8 +114,9 @@ function RoomsIndexView() {
                 const participants = [...room.participants]
                   .sort((a, b) => a.position - b.position)
                   .map((p) => resolveParticipant(p, botMap))
-                const coordinator = room.coordinator_bot_id
-                  ? participants.find((p) => p.bot_id === room.coordinator_bot_id)?.name
+                const leaderId = getRoomLeaderBotId(room)
+                const leaderName = leaderId
+                  ? participants.find((p) => p.bot_id === leaderId)?.name ?? null
                   : null
                 return (
                   <button
@@ -124,20 +141,11 @@ function RoomsIndexView() {
                     )}
 
                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      <Badge tone={room.routing_mode === 'coordinator' ? 'amber' : 'indigo'}>
-                        {room.routing_mode === 'coordinator' ? (
-                          <>
-                            <Crown className="h-3 w-3" />
-                            {coordinator ? `Coordinator: ${coordinator}` : 'Coordinator'}
-                          </>
-                        ) : (
-                          <>
-                            <Repeat className="h-3 w-3" />
-                            Round-robin
-                          </>
-                        )}
+                      <Badge tone="amber">
+                        <Crown className="h-3 w-3" />
+                        {leaderName ? `Leader: ${leaderName}` : 'Leader'}
                       </Badge>
-                      <Badge tone="slate">Max {room.max_bot_turns} turns</Badge>
+                      <Badge tone="slate">Budget {room.workflow_max_turns ?? 20} turns</Badge>
                     </div>
 
                     <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
@@ -176,6 +184,22 @@ function RoomsIndexView() {
   )
 }
 
+interface ActiveWorkflowStepState {
+  step_index: number
+  step_title: string
+  mode: WorkflowStepMode
+  bot_ids: string[]
+  status: 'running' | WorkflowStepEndStatus
+}
+
+interface ActiveWorkflowState {
+  workflow_id: string
+  workflow_name: string
+  total_steps: number
+  steps: ActiveWorkflowStepState[]
+  finished: boolean
+}
+
 function RoomChatView({ roomId }: { roomId: string }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -189,7 +213,9 @@ function RoomChatView({ roomId }: { roomId: string }) {
   const [liveDelegations, setLiveDelegations] = useState<Record<string, DelegationRecord>>({})
   const [isStreaming, setIsStreaming] = useState(false)
   const [isStopping, setIsStopping] = useState(false)
-  const [activeTurn, setActiveTurn] = useState<SseTurnStartEvent | null>(null)
+  const [activeTurns, setActiveTurns] = useState<Record<string, SseTurnStartEvent>>({})
+  const [activeWorkflow, setActiveWorkflow] = useState<ActiveWorkflowState | null>(null)
+  const [roomNotices, setRoomNotices] = useState<string[]>([])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [inlineRoomError, setInlineRoomError] = useState<{
     message: string
@@ -199,7 +225,8 @@ function RoomChatView({ roomId }: { roomId: string }) {
   const abortRef = useRef<AbortController | null>(null)
   const lastSeqRef = useRef(0)
   const lastRunSeqRef = useRef(0)
-  const activeTurnRef = useRef<SseTurnStartEvent | null>(null)
+  const activeTurnsRef = useRef<Record<string, SseTurnStartEvent>>({})
+  const lastTurnRef = useRef<SseTurnStartEvent | null>(null)
   const scrollEndRef = useRef<HTMLDivElement>(null)
   const prevOnlineRef = useRef(isOnline)
   const mountedRef = useRef(true)
@@ -332,9 +359,11 @@ function RoomChatView({ roomId }: { roomId: string }) {
     lastSeqRef.current = maxSeq
   }, [maxSeq])
 
+  const activeTurnList = useMemo(() => Object.values(activeTurns), [activeTurns])
+
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages.length, isStreaming, activeTurn?.bot_id])
+  }, [messages.length, isStreaming, activeTurnList.length, activeWorkflow?.steps.length])
 
   useEffect(() => {
     mountedRef.current = true
@@ -354,8 +383,85 @@ function RoomChatView({ roomId }: { roomId: string }) {
 
       switch (evt.event) {
         case 'turn_start': {
-          activeTurnRef.current = evt.data
-          setActiveTurn(evt.data)
+          lastTurnRef.current = evt.data
+          activeTurnsRef.current = {
+            ...activeTurnsRef.current,
+            [evt.data.bot_id]: evt.data,
+          }
+          setActiveTurns((prev) => ({ ...prev, [evt.data.bot_id]: evt.data }))
+          break
+        }
+        case 'workflow_start': {
+          const d = evt.data
+          setActiveWorkflow({
+            workflow_id: d.workflow_id,
+            workflow_name: d.workflow_name,
+            total_steps: d.total_steps,
+            steps: [],
+            finished: false,
+          })
+          break
+        }
+        case 'workflow_step_start': {
+          const d = evt.data
+          setActiveWorkflow((prev) => {
+            const base: ActiveWorkflowState = prev ?? {
+              workflow_id: d.workflow_id,
+              workflow_name: 'Workflow',
+              total_steps: d.step_index + 1,
+              steps: [],
+              finished: false,
+            }
+            const nextStep: ActiveWorkflowStepState = {
+              step_index: d.step_index,
+              step_title: d.step_title,
+              mode: d.mode,
+              bot_ids: d.bot_ids,
+              status: 'running',
+            }
+            const exists = base.steps.some((s) => s.step_index === d.step_index)
+            const steps = exists
+              ? base.steps.map((s) => (s.step_index === d.step_index ? nextStep : s))
+              : [...base.steps, nextStep].sort((a, b) => a.step_index - b.step_index)
+            return { ...base, steps }
+          })
+          break
+        }
+        case 'workflow_step_end': {
+          const d = evt.data
+          setActiveWorkflow((prev) => {
+            if (!prev) return prev
+            return {
+              ...prev,
+              steps: prev.steps.map((s) =>
+                s.step_index === d.step_index ? { ...s, status: d.status } : s,
+              ),
+            }
+          })
+          break
+        }
+        case 'team_role_update': {
+          const d = evt.data
+          setLocalMessages((prev) =>
+            prev.map((m) => (m.id === d.message_id ? { ...m, team_role: d.team_role } : m)),
+          )
+          break
+        }
+        case 'workspace_changed': {
+          const d = evt.data
+          if (d.entity === 'bot') {
+            void queryClient.invalidateQueries({ queryKey: ['bots'] })
+            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+            void queryClient.invalidateQueries({ queryKey: ['room', roomId] })
+          } else if (d.entity === 'room') {
+            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+            void queryClient.invalidateQueries({ queryKey: ['room', d.id] })
+            void queryClient.invalidateQueries({ queryKey: ['room', roomId] })
+          } else if (d.entity === 'workflow') {
+            void queryClient.invalidateQueries({ queryKey: ['room-workflows'] })
+            void queryClient.invalidateQueries({ queryKey: ['room', roomId] })
+            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+          }
           break
         }
         case 'message_start': {
@@ -363,8 +469,15 @@ function RoomChatView({ roomId }: { roomId: string }) {
           if (typeof d.seq === 'number' && d.seq > lastSeqRef.current) {
             lastSeqRef.current = d.seq
           }
-          const senderBotId = d.bot_id ?? activeTurnRef.current?.bot_id ?? null
-          const senderBotName = d.bot_name ?? activeTurnRef.current?.bot_name ?? null
+          const matchedTurn = d.bot_id ? activeTurnsRef.current[d.bot_id] : lastTurnRef.current
+          const senderBotId = d.bot_id ?? matchedTurn?.bot_id ?? null
+          const senderBotName = d.bot_name ?? matchedTurn?.bot_name ?? null
+          const teamRole = d.team_role ?? matchedTurn?.team_role ?? null
+          const workflowId = d.workflow_id ?? matchedTurn?.workflow_id ?? null
+          const workflowStepIndex =
+            d.workflow_step_index ?? matchedTurn?.workflow_step_index ?? null
+          const workflowStepTitle =
+            d.workflow_step_title ?? matchedTurn?.workflow_step_title ?? null
           setLocalMessages((prev) => {
             let next = tempUserId && d.user_message_id
               ? prev.map((m) => (m.id === tempUserId ? { ...m, id: d.user_message_id! } : m))
@@ -382,6 +495,10 @@ function RoomChatView({ roomId }: { roomId: string }) {
                       seq: d.seq ?? m.seq,
                       sender_bot_id: senderBotId ?? m.sender_bot_id,
                       sender_bot_name: senderBotName ?? m.sender_bot_name,
+                      team_role: teamRole ?? m.team_role,
+                      workflow_id: workflowId ?? m.workflow_id,
+                      workflow_step_index: workflowStepIndex ?? m.workflow_step_index,
+                      workflow_step_title: workflowStepTitle ?? m.workflow_step_title,
                     }
                   : m,
               )
@@ -404,6 +521,10 @@ function RoomChatView({ roomId }: { roomId: string }) {
                 notice: d.notice ?? null,
                 sender_bot_id: senderBotId,
                 sender_bot_name: senderBotName,
+                team_role: teamRole,
+                workflow_id: workflowId,
+                workflow_step_index: workflowStepIndex,
+                workflow_step_title: workflowStepTitle,
               })
             }
             return next
@@ -412,6 +533,7 @@ function RoomChatView({ roomId }: { roomId: string }) {
         }
         case 'token': {
           const { message_id, delta, bot_id, bot_name } = evt.data
+          const matchedTurn = bot_id ? activeTurnsRef.current[bot_id] : null
           setLocalMessages((prev) =>
             prev.map((m) =>
               m.id === message_id
@@ -419,9 +541,9 @@ function RoomChatView({ roomId }: { roomId: string }) {
                     ...m,
                     content: m.content + delta,
                     status: 'streaming',
-                    sender_bot_id: m.sender_bot_id ?? bot_id ?? activeTurnRef.current?.bot_id ?? null,
+                    sender_bot_id: m.sender_bot_id ?? bot_id ?? matchedTurn?.bot_id ?? null,
                     sender_bot_name:
-                      m.sender_bot_name ?? bot_name ?? activeTurnRef.current?.bot_name ?? null,
+                      m.sender_bot_name ?? bot_name ?? matchedTurn?.bot_name ?? null,
                   }
                 : m,
             ),
@@ -551,11 +673,13 @@ function RoomChatView({ roomId }: { roomId: string }) {
         }
         case 'notice': {
           const d = evt.data
-          setLocalMessages((prev) =>
-            prev.map((m) =>
-              d.message_id && m.id === d.message_id ? { ...m, notice: d.message } : m,
-            ),
-          )
+          if (d.message_id) {
+            setLocalMessages((prev) =>
+              prev.map((m) => (m.id === d.message_id ? { ...m, notice: d.message } : m)),
+            )
+          } else if (d.message) {
+            setRoomNotices((prev) => (prev.includes(d.message) ? prev : [...prev, d.message]))
+          }
           break
         }
         case 'message_end': {
@@ -566,24 +690,43 @@ function RoomChatView({ roomId }: { roomId: string }) {
               : d.finish_reason === 'error'
                 ? 'error'
                 : 'complete'
+          let endedBotId: string | null = d.bot_id ?? null
           setLocalMessages((prev) =>
-            prev.map((m) =>
-              m.id === d.message_id
-                ? {
-                    ...m,
-                    status: finalStatus,
-                    usage: d.usage ?? m.usage,
-                    notice: d.notice ?? m.notice,
-                  }
-                : m,
-            ),
+            prev.map((m) => {
+              if (m.id !== d.message_id) return m
+              if (!endedBotId && m.sender_bot_id) endedBotId = m.sender_bot_id
+              return {
+                ...m,
+                status: finalStatus,
+                usage: d.usage ?? m.usage,
+                notice: d.notice ?? m.notice,
+                team_role: d.team_role ?? m.team_role,
+                workflow_id: d.workflow_id ?? m.workflow_id,
+                workflow_step_index: d.workflow_step_index ?? m.workflow_step_index,
+                workflow_step_title: d.workflow_step_title ?? m.workflow_step_title,
+              }
+            }),
           )
+          if (endedBotId) {
+            const key = endedBotId
+            const nextTurns = { ...activeTurnsRef.current }
+            delete nextTurns[key]
+            activeTurnsRef.current = nextTurns
+            setActiveTurns((prev) => {
+              if (!(key in prev)) return prev
+              const copy = { ...prev }
+              delete copy[key]
+              return copy
+            })
+          }
           break
         }
         case 'room_run_end': {
           const d = evt.data
-          activeTurnRef.current = null
-          setActiveTurn(null)
+          activeTurnsRef.current = {}
+          lastTurnRef.current = null
+          setActiveTurns({})
+          setActiveWorkflow((prev) => (prev ? { ...prev, finished: true } : prev))
           setIsStreaming(false)
           setIsStopping(false)
           if (d.status === 'partial_error') {
@@ -646,8 +789,9 @@ function RoomChatView({ roomId }: { roomId: string }) {
         if (mountedRef.current) {
           setIsStreaming(false)
           setIsStopping(false)
-          activeTurnRef.current = null
-          setActiveTurn(null)
+          activeTurnsRef.current = {}
+          lastTurnRef.current = null
+          setActiveTurns({})
         }
         abortRef.current = null
       }
@@ -708,6 +852,8 @@ function RoomChatView({ roomId }: { roomId: string }) {
 
       setLocalMessages((prev) => [...prev, userMsg])
       setInlineRoomError(null)
+      setActiveWorkflow(null)
+      setRoomNotices([])
       setIsStreaming(true)
       setIsStopping(false)
       setStreamError(null)
@@ -758,8 +904,9 @@ function RoomChatView({ roomId }: { roomId: string }) {
         if (mountedRef.current) {
           setIsStreaming(false)
           setIsStopping(false)
-          activeTurnRef.current = null
-          setActiveTurn(null)
+          activeTurnsRef.current = {}
+          lastTurnRef.current = null
+          setActiveTurns({})
         }
         abortRef.current = null
       }
@@ -778,8 +925,20 @@ function RoomChatView({ roomId }: { roomId: string }) {
           : m,
       ),
     )
-    activeTurnRef.current = null
-    setActiveTurn(null)
+    activeTurnsRef.current = {}
+    lastTurnRef.current = null
+    setActiveTurns({})
+    setActiveWorkflow((prev) =>
+      prev
+        ? {
+            ...prev,
+            finished: true,
+            steps: prev.steps.map((s) =>
+              s.status === 'running' ? { ...s, status: 'stopped' } : s,
+            ),
+          }
+        : prev,
+    )
     try {
       const res = await roomsApi.stop(roomId)
       if (res?.active_message_id) {
@@ -826,26 +985,30 @@ function RoomChatView({ roomId }: { roomId: string }) {
     [messages, queryClient, roomId],
   )
 
-  const coordinatorBotId = room?.coordinator_bot_id ?? null
-  const coordinatorName = useMemo(() => {
-    if (!coordinatorBotId) return null
-    return participants.find((p) => p.bot_id === coordinatorBotId)?.name ?? null
-  }, [participants, coordinatorBotId])
+  const leaderBotId = getRoomLeaderBotId(room)
+  const leaderName = useMemo(() => {
+    if (!leaderBotId) return null
+    return participants.find((p) => p.bot_id === leaderBotId)?.name ?? null
+  }, [participants, leaderBotId])
 
   const maxUploadBytes =
     typeof adminSettings?.max_upload_bytes === 'number'
       ? adminSettings.max_upload_bytes
       : DEFAULT_MAX_UPLOAD_BYTES
 
-  const hasVisibleActiveTurnBubble = useMemo(() => {
-    if (!activeTurn) return false
-    return messages.some(
-      (m) =>
-        m.role === 'assistant' &&
-        (m.status === 'streaming' || m.status === 'pending') &&
-        m.sender_bot_id === activeTurn.bot_id,
+  const unbubbledActiveTurns = useMemo(() => {
+    if (activeTurnList.length === 0) return []
+    const streamingBotIds = new Set(
+      messages
+        .filter(
+          (m) =>
+            m.role === 'assistant' && (m.status === 'streaming' || m.status === 'pending'),
+        )
+        .map((m) => m.sender_bot_id)
+        .filter((id): id is string => Boolean(id)),
     )
-  }, [activeTurn, messages])
+    return activeTurnList.filter((t) => !streamingBotIds.has(t.bot_id))
+  }, [activeTurnList, messages])
 
   return (
     <AppShell
@@ -869,12 +1032,9 @@ function RoomChatView({ roomId }: { roomId: string }) {
                   )
                 })}
               </div>
-              <Badge tone={room.routing_mode === 'coordinator' ? 'amber' : 'indigo'}>
-                {room.routing_mode === 'coordinator'
-                  ? coordinatorName
-                    ? `Coordinator: ${coordinatorName}`
-                    : 'Coordinator'
-                  : 'Round-robin'}
+              <Badge tone="amber">
+                <Crown className="h-3 w-3" />
+                {leaderName ? `Leader: ${leaderName}` : 'Leader'}
               </Badge>
             </div>
           )}
@@ -894,26 +1054,124 @@ function RoomChatView({ roomId }: { roomId: string }) {
     >
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col">
-          {activeTurn && (
+          {activeTurnList.length > 0 && (
             <div
               data-testid="active-turn-banner"
               className="flex items-center justify-between gap-2 border-b border-indigo-100 bg-indigo-50/70 px-4 py-1.5 text-xs text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200"
             >
-              <div className="flex items-center gap-2">
-                <BotAvatar
-                  icon={activeTurn.avatar_icon}
-                  name={activeTurn.bot_name}
-                  className={`h-5 w-5 rounded-md text-[10px] ${
-                    getBotAccent(activeTurn.bot_id, participantIndexMap.get(activeTurn.bot_id)).avatar
-                  }`}
-                  iconClassName="h-3 w-3"
-                />
-                <span className="font-medium">{activeTurn.bot_name}</span>
-                <span className="text-[11px] opacity-80">is responding…</span>
+              <div className="flex min-w-0 items-center gap-2">
+                <div className="flex -space-x-1">
+                  {activeTurnList.slice(0, 3).map((turn) => (
+                    <BotAvatar
+                      key={turn.bot_id}
+                      icon={turn.avatar_icon}
+                      name={turn.bot_name}
+                      className={`h-5 w-5 rounded-md text-[10px] ring-1 ring-white dark:ring-slate-900 ${
+                        getBotAccent(turn.bot_id, participantIndexMap.get(turn.bot_id)).avatar
+                      }`}
+                      iconClassName="h-3 w-3"
+                    />
+                  ))}
+                </div>
+                <span className="truncate font-medium">
+                  {activeTurnList.map((t) => t.bot_name).join(', ')}
+                </span>
+                <span className="shrink-0 text-[11px] opacity-80">
+                  {activeTurnList.length > 1 ? 'are responding in parallel…' : 'is responding…'}
+                </span>
               </div>
               <Badge tone="indigo">
-                Turn {activeTurn.turn_index}/{activeTurn.max_turns}
+                Turn {activeTurnList[activeTurnList.length - 1].turn_index}/
+                {activeTurnList[activeTurnList.length - 1].max_turns}
               </Badge>
+            </div>
+          )}
+
+          {activeWorkflow && (
+            <div
+              data-testid="workflow-progress"
+              className="border-b border-slate-200 bg-slate-50/90 px-4 py-2 text-xs dark:border-slate-800 dark:bg-slate-900/80"
+            >
+              <div className="mx-auto flex max-w-3xl flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <GitBranch className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                    <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                      {activeWorkflow.workflow_name}
+                    </span>
+                    <Badge tone={activeWorkflow.finished ? 'emerald' : 'indigo'}>
+                      {activeWorkflow.steps.length}/{activeWorkflow.total_steps} steps
+                    </Badge>
+                  </div>
+                  {activeWorkflow.finished && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveWorkflow(null)}
+                      aria-label="Dismiss workflow progress"
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {activeWorkflow.steps.length > 0 && (
+                  <ol className="flex flex-wrap gap-1.5">
+                    {activeWorkflow.steps.map((step) => {
+                      const stepBotNames = step.bot_ids
+                        .map(
+                          (id) =>
+                            participants.find((p) => p.bot_id === id)?.name ??
+                            botMap.get(id)?.name ??
+                            'Bot',
+                        )
+                        .join(', ')
+                      const tone =
+                        step.status === 'completed'
+                          ? 'emerald'
+                          : step.status === 'failed'
+                            ? 'rose'
+                            : step.status === 'skipped' || step.status === 'stopped'
+                              ? 'amber'
+                              : 'sky'
+                      return (
+                        <li
+                          key={step.step_index}
+                          data-testid={`workflow-progress-step-${step.step_index}`}
+                          data-step-status={step.status}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                        >
+                          {step.status === 'running' ? (
+                            <Loader2 className="h-3 w-3 animate-spin text-sky-500" />
+                          ) : step.status === 'completed' ? (
+                            <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                          ) : step.status === 'failed' ? (
+                            <XCircle className="h-3 w-3 text-rose-500" />
+                          ) : step.status === 'skipped' ? (
+                            <SkipForward className="h-3 w-3 text-amber-500" />
+                          ) : (
+                            <Square className="h-2.5 w-2.5 fill-current text-amber-500" />
+                          )}
+                          <span className="font-medium text-slate-800 dark:text-slate-100">
+                            Step {step.step_index + 1}: {step.step_title}
+                          </span>
+                          <Badge tone={step.mode === 'parallel' ? 'sky' : 'slate'} className="px-1.5 py-0 text-[9px]">
+                            {step.mode}
+                          </Badge>
+                          {stepBotNames && (
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                              ({stepBotNames})
+                            </span>
+                          )}
+                          <Badge tone={tone} className="px-1.5 py-0 text-[9px]">
+                            {step.status}
+                          </Badge>
+                        </li>
+                      )
+                    })}
+                  </ol>
+                )}
+              </div>
             </div>
           )}
 
@@ -942,13 +1200,10 @@ function RoomChatView({ roomId }: { roomId: string }) {
                   {room?.title}
                 </h2>
                 <p className="max-w-md text-xs text-slate-500 dark:text-slate-400">
-                  Type <code className="rounded bg-slate-100 px-1 py-0.5 font-mono dark:bg-slate-800">@</code>{' '}
-                  to mention a specific bot, or send a message to trigger{' '}
-                  {room?.routing_mode === 'coordinator'
-                    ? coordinatorName
-                      ? `${coordinatorName} (coordinator)`
-                      : 'the coordinator bot'
-                    : 'round-robin replies'}.
+                  Send a message to{' '}
+                  {leaderName ? `${leaderName} (team leader)` : 'the team leader'}, or type{' '}
+                  <code className="rounded bg-slate-100 px-1 py-0.5 font-mono dark:bg-slate-800">@</code>{' '}
+                  to ask the leader to involve specific members.
                 </p>
               </div>
             ) : (
@@ -975,6 +1230,7 @@ function RoomChatView({ roomId }: { roomId: string }) {
                       botAvatar={resolvedAvatar}
                       botAccent={accent}
                       showBotBadge={msg.role === 'assistant'}
+                      isLeader={Boolean(senderId && senderId === leaderBotId)}
                       botMap={botMap}
                       delegationsById={delegationsById}
                       onApprovalDecision={handleApprovalDecision}
@@ -982,21 +1238,36 @@ function RoomChatView({ roomId }: { roomId: string }) {
                   )
                 })}
 
-                {activeTurn && !hasVisibleActiveTurnBubble && (
-                  <div className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
+                {roomNotices.map((note, idx) => (
+                  <div
+                    key={idx}
+                    role="note"
+                    data-testid="room-notice"
+                    className="mx-auto flex max-w-2xl items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{note}</span>
+                  </div>
+                ))}
+
+                {unbubbledActiveTurns.map((turn) => (
+                  <div
+                    key={turn.bot_id}
+                    className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400"
+                  >
                     <BotAvatar
-                      icon={activeTurn.avatar_icon}
-                      name={activeTurn.bot_name}
+                      icon={turn.avatar_icon}
+                      name={turn.bot_name}
                       className={`h-7 w-7 rounded-xl text-xs ${
-                        getBotAccent(activeTurn.bot_id, participantIndexMap.get(activeTurn.bot_id)).avatar
+                        getBotAccent(turn.bot_id, participantIndexMap.get(turn.bot_id)).avatar
                       }`}
                       iconClassName="h-3.5 w-3.5"
                     />
                     <span>
-                      <strong>{activeTurn.bot_name}</strong> is thinking…
+                      <strong>{turn.bot_name}</strong> is thinking…
                     </span>
                   </div>
-                )}
+                ))}
 
                 <div ref={scrollEndRef} />
               </div>
