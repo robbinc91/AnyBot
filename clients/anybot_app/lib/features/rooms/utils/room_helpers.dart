@@ -431,3 +431,189 @@ List<MessageModel> mergeMessagesById(
   });
   return merged;
 }
+
+
+/// Resolves the effective leader bot ID for a room (§17.3).
+String? getRoomLeaderBotId(RoomModel? room) => room?.effectiveLeaderBotId;
+
+/// Formats a 0-based workflow step index into a 1-based display label (§17.6 #17).
+String? formatStepLabel(int? stepIndex, String? stepTitle) {
+  final hasIndex = stepIndex != null && stepIndex >= 0;
+  final cleanTitle = stepTitle?.trim();
+  final hasTitle = cleanTitle != null && cleanTitle.isNotEmpty;
+  if (hasIndex && hasTitle) return 'Step ${stepIndex + 1} · $cleanTitle';
+  if (hasIndex) return 'Step ${stepIndex + 1}';
+  if (hasTitle) return cleanTitle;
+  return null;
+}
+
+class ManagementToolMeta {
+  const ManagementToolMeta({
+    required this.label,
+    required this.category,
+    required this.isWrite,
+    this.isDestructive = false,
+  });
+
+  final String label;
+  final String category; // 'bot' | 'group' | 'workflow'
+  final bool isWrite;
+  final bool isDestructive;
+}
+
+const Map<String, ManagementToolMeta> kManagementToolMeta = {
+  'list_bots': ManagementToolMeta(
+    label: 'List Bots',
+    category: 'bot',
+    isWrite: false,
+  ),
+  'inspect_bot': ManagementToolMeta(
+    label: 'Inspect Bot',
+    category: 'bot',
+    isWrite: false,
+  ),
+  'list_groups': ManagementToolMeta(
+    label: 'List Groups',
+    category: 'group',
+    isWrite: false,
+  ),
+  'inspect_group': ManagementToolMeta(
+    label: 'Inspect Group',
+    category: 'group',
+    isWrite: false,
+  ),
+  'list_workflows': ManagementToolMeta(
+    label: 'List Workflows',
+    category: 'workflow',
+    isWrite: false,
+  ),
+  'create_bot': ManagementToolMeta(
+    label: 'Create Bot',
+    category: 'bot',
+    isWrite: true,
+  ),
+  'update_bot': ManagementToolMeta(
+    label: 'Update Bot',
+    category: 'bot',
+    isWrite: true,
+  ),
+  'delete_bot': ManagementToolMeta(
+    label: 'Delete Bot',
+    category: 'bot',
+    isWrite: true,
+    isDestructive: true,
+  ),
+  'create_group': ManagementToolMeta(
+    label: 'Create Group',
+    category: 'group',
+    isWrite: true,
+  ),
+  'update_group': ManagementToolMeta(
+    label: 'Update Group',
+    category: 'group',
+    isWrite: true,
+  ),
+  'add_group_member': ManagementToolMeta(
+    label: 'Add Group Member',
+    category: 'group',
+    isWrite: true,
+  ),
+  'remove_group_member': ManagementToolMeta(
+    label: 'Remove Group Member',
+    category: 'group',
+    isWrite: true,
+  ),
+  'set_group_leader': ManagementToolMeta(
+    label: 'Set Group Leader',
+    category: 'group',
+    isWrite: true,
+  ),
+  'create_workflow': ManagementToolMeta(
+    label: 'Create Workflow',
+    category: 'workflow',
+    isWrite: true,
+  ),
+  'update_workflow': ManagementToolMeta(
+    label: 'Update Workflow',
+    category: 'workflow',
+    isWrite: true,
+  ),
+  'delete_workflow': ManagementToolMeta(
+    label: 'Delete Workflow',
+    category: 'workflow',
+    isWrite: true,
+    isDestructive: true,
+  ),
+};
+
+bool isManagementTool(String name) => kManagementToolMeta.containsKey(name);
+
+ManagementToolMeta? getManagementToolMeta(String name) =>
+    kManagementToolMeta[name];
+
+String? summarizeManagementAction(
+  String name,
+  Object? args, [
+  Object? output,
+]) {
+  final argsObj = _tryParseJsonObject(args);
+  final outObj = _tryParseJsonObject(output);
+
+  String? str(Map<String, dynamic>? obj, List<String> keys) {
+    if (obj == null) return null;
+    for (final k in keys) {
+      final v = obj[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return null;
+  }
+
+  switch (name) {
+    case 'create_bot':
+    case 'update_bot':
+    case 'delete_bot':
+    case 'inspect_bot':
+      final target = str(outObj, const ['name', 'bot_name']) ??
+          str(argsObj, const ['name', 'bot', 'bot_name', 'bot_id']);
+      return target != null ? 'Bot: $target' : null;
+    case 'create_group':
+    case 'update_group':
+    case 'inspect_group':
+      final title = str(outObj, const ['title', 'name']) ??
+          str(argsObj, const ['title', 'group', 'room']);
+      final members = argsObj?['members'];
+      final membersCount = members is List ? members.length : null;
+      if (title != null && membersCount != null) {
+        return 'Group: $title ($membersCount members)';
+      }
+      return title != null ? 'Group: $title' : null;
+    case 'add_group_member':
+    case 'remove_group_member':
+    case 'set_group_leader':
+      final group = str(outObj, const ['title', 'group']) ??
+          str(argsObj, const ['group', 'room']);
+      final bot = str(outObj, const ['bot_name', 'leader_name']) ??
+          str(argsObj, const ['bot', 'leader']);
+      if (group != null && bot != null) return '$bot → $group';
+      return bot ?? group;
+    case 'create_workflow':
+    case 'update_workflow':
+    case 'delete_workflow':
+      final wfName = str(outObj, const ['name', 'workflow_name']) ??
+          str(argsObj, const ['name', 'workflow']);
+      final argSteps = argsObj?['steps'];
+      final outSteps = outObj?['steps'];
+      final stepsCount = argSteps is List
+          ? argSteps.length
+          : (outSteps is List ? outSteps.length : null);
+      if (wfName != null && stepsCount != null) {
+        return 'Workflow: $wfName ($stepsCount ${stepsCount == 1 ? 'step' : 'steps'})';
+      }
+      return wfName != null ? 'Workflow: $wfName' : null;
+    case 'list_workflows':
+      final group = str(argsObj, const ['group', 'room']);
+      return group != null ? 'Group: $group' : 'All groups';
+    default:
+      return null;
+  }
+}

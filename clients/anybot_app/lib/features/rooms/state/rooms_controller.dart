@@ -14,6 +14,7 @@ import '../../chat/models/bot.dart';
 import '../../chat/models/file_record.dart';
 import '../../chat/models/message.dart';
 import '../../chat/models/tool_approval.dart';
+import '../../chat/state/chat_controller.dart';
 import '../data/rooms_repository.dart';
 import '../models/room_models.dart';
 
@@ -25,7 +26,11 @@ class RoomSseApplyResult {
     required this.delegationsById,
     this.activeMessageId,
     this.activeTurn,
+    this.activeTurns = const {},
     this.clearActiveTurn = false,
+    this.activeWorkflow,
+    this.roomNotices = const [],
+    this.workspaceChanged,
     this.lastRunSeq,
     this.latestNotice,
     this.runEndStatus,
@@ -38,7 +43,11 @@ class RoomSseApplyResult {
   final Map<String, DelegationRecordModel> delegationsById;
   final String? activeMessageId;
   final ActiveTurnInfo? activeTurn;
+  final Map<String, ActiveTurnInfo> activeTurns;
   final bool clearActiveTurn;
+  final ActiveWorkflowState? activeWorkflow;
+  final List<String> roomNotices;
+  final SseWorkspaceChangedEvent? workspaceChanged;
   final int? lastRunSeq;
   final String? latestNotice;
   final RoomRunEndStatus? runEndStatus;
@@ -58,9 +67,17 @@ RoomSseApplyResult applyRoomSseEvent({
   required String userId,
   required String? activeMessageId,
   required ActiveTurnInfo? activeTurn,
+  Map<String, ActiveTurnInfo> activeTurns = const {},
+  ActiveWorkflowState? activeWorkflow,
+  List<String> roomNotices = const [],
   required int lastRunSeq,
   required bool isReattach,
 }) {
+  final turns = Map<String, ActiveTurnInfo>.from(activeTurns);
+  if (turns.isEmpty && activeTurn != null && activeTurn.botId.isNotEmpty) {
+    turns[activeTurn.botId] = activeTurn;
+  }
+
   // Deduplicate replayed events using the monotonic per-room-run seq (§16.4 #10).
   if (isReattach && event.seq != null && event.seq! <= lastRunSeq) {
     return RoomSseApplyResult(
@@ -68,6 +85,9 @@ RoomSseApplyResult applyRoomSseEvent({
       delegationsById: delegationsById,
       activeMessageId: activeMessageId,
       activeTurn: activeTurn,
+      activeTurns: turns,
+      activeWorkflow: activeWorkflow,
+      roomNotices: roomNotices,
       lastRunSeq: lastRunSeq,
       skippedDuplicate: true,
     );
@@ -78,8 +98,16 @@ RoomSseApplyResult applyRoomSseEvent({
       : lastRunSeq;
   final list = List<MessageModel>.from(messages);
   final delegations = Map<String, DelegationRecordModel>.from(delegationsById);
+  final notices = List<String>.from(roomNotices);
 
   int findIndexById(String id) => list.indexWhere((m) => m.id == id);
+
+  ActiveTurnInfo? matchTurn(String? botId) {
+    if (botId != null && botId.isNotEmpty && turns.containsKey(botId)) {
+      return turns[botId];
+    }
+    return activeTurn ?? (turns.isNotEmpty ? turns.values.last : null);
+  }
 
   MessageModel makeAssistant(
     String id, {
@@ -89,7 +117,12 @@ RoomSseApplyResult applyRoomSseEvent({
     String? providerId,
     String? notice,
     int? seq,
+    String? teamRole,
+    String? workflowId,
+    int? workflowStepIndex,
+    String? workflowStepTitle,
   }) {
+    final matched = matchTurn(botId);
     final now = DateTime.now();
     return MessageModel(
       id: id,
@@ -98,8 +131,12 @@ RoomSseApplyResult applyRoomSseEvent({
       role: 'assistant',
       content: '',
       status: 'streaming',
-      senderBotId: botId ?? activeTurn?.botId,
-      senderBotName: botName ?? activeTurn?.botName,
+      senderBotId: botId ?? matched?.botId,
+      senderBotName: botName ?? matched?.botName,
+      teamRole: teamRole ?? matched?.teamRole,
+      workflowId: workflowId ?? matched?.workflowId,
+      workflowStepIndex: workflowStepIndex ?? matched?.workflowStepIndex,
+      workflowStepTitle: workflowStepTitle ?? matched?.workflowStepTitle,
       modelId: modelId,
       providerId: providerId,
       notice: notice,
@@ -111,30 +148,152 @@ RoomSseApplyResult applyRoomSseEvent({
 
   switch (event) {
     case SseTurnStartEvent():
+      final info = ActiveTurnInfo(
+        botId: event.botId,
+        botName: event.botName,
+        avatarIcon: event.avatarIcon,
+        turnIndex: event.turnIndex,
+        maxTurns: event.maxTurns,
+        teamRole: event.teamRole,
+        workflowId: event.workflowId,
+        workflowStepIndex: event.workflowStepIndex,
+        workflowStepTitle: event.workflowStepTitle,
+      );
+      if (event.botId.isNotEmpty) {
+        turns[event.botId] = info;
+      }
       return RoomSseApplyResult(
         messages: list,
         delegationsById: delegations,
         activeMessageId: activeMessageId,
-        activeTurn: ActiveTurnInfo(
-          botId: event.botId,
-          botName: event.botName,
-          avatarIcon: event.avatarIcon,
-          turnIndex: event.turnIndex,
-          maxTurns: event.maxTurns,
-        ),
+        activeTurn: info,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
+        lastRunSeq: nextSeq,
+      );
+
+    case SseWorkflowStartEvent():
+      final wf = ActiveWorkflowState(
+        workflowId: event.workflowId,
+        workflowName: event.workflowName,
+        totalSteps: event.totalSteps,
+        steps: const [],
+        finished: false,
+      );
+      return RoomSseApplyResult(
+        messages: list,
+        delegationsById: delegations,
+        activeMessageId: activeMessageId,
+        activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: wf,
+        roomNotices: notices,
+        lastRunSeq: nextSeq,
+      );
+
+    case SseWorkflowStepStartEvent():
+      final base = activeWorkflow ??
+          ActiveWorkflowState(
+            workflowId: event.workflowId,
+            workflowName: 'Workflow',
+            totalSteps: event.stepIndex + 1,
+          );
+      final nextStep = ActiveWorkflowStepState(
+        stepIndex: event.stepIndex,
+        stepTitle: event.stepTitle,
+        mode: event.mode,
+        botIds: event.botIds,
+        status: 'running',
+      );
+      final exists = base.steps.any((s) => s.stepIndex == event.stepIndex);
+      final nextSteps = exists
+          ? base.steps
+              .map((s) => s.stepIndex == event.stepIndex ? nextStep : s)
+              .toList()
+          : ([...base.steps, nextStep]
+            ..sort((a, b) => a.stepIndex.compareTo(b.stepIndex)));
+      return RoomSseApplyResult(
+        messages: list,
+        delegationsById: delegations,
+        activeMessageId: activeMessageId,
+        activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: base.copyWith(steps: nextSteps),
+        roomNotices: notices,
+        lastRunSeq: nextSeq,
+      );
+
+    case SseWorkflowStepEndEvent():
+      final nextWf = activeWorkflow?.copyWith(
+              steps: activeWorkflow.steps
+                  .map(
+                    (s) => s.stepIndex == event.stepIndex
+                        ? s.copyWith(status: event.status)
+                        : s,
+                  )
+                  .toList(),
+            );
+      return RoomSseApplyResult(
+        messages: list,
+        delegationsById: delegations,
+        activeMessageId: activeMessageId,
+        activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: nextWf,
+        roomNotices: notices,
+        lastRunSeq: nextSeq,
+      );
+
+    case SseTeamRoleUpdateEvent():
+      final idx = findIndexById(event.messageId);
+      if (idx >= 0) {
+        list[idx] = list[idx].copyWith(teamRole: event.teamRole);
+      }
+      return RoomSseApplyResult(
+        messages: list,
+        delegationsById: delegations,
+        activeMessageId: activeMessageId,
+        activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
+        lastRunSeq: nextSeq,
+      );
+
+    case SseWorkspaceChangedEvent():
+      return RoomSseApplyResult(
+        messages: list,
+        delegationsById: delegations,
+        activeMessageId: activeMessageId,
+        activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
+        workspaceChanged: event,
         lastRunSeq: nextSeq,
       );
 
     case SseMessageStartEvent():
+      final matched = matchTurn(event.botId);
       final idx = findIndexById(event.messageId);
       if (idx >= 0) {
         final existing = list[idx];
         list[idx] = existing.copyWith(
           content: isReattach && event.seq == null ? '' : existing.content,
           status: 'streaming',
-          senderBotId: event.botId ?? existing.senderBotId ?? activeTurn?.botId,
+          senderBotId: event.botId ?? existing.senderBotId ?? matched?.botId,
           senderBotName:
-              event.botName ?? existing.senderBotName ?? activeTurn?.botName,
+              event.botName ?? existing.senderBotName ?? matched?.botName,
+          teamRole: event.teamRole ?? matched?.teamRole ?? existing.teamRole,
+          workflowId:
+              event.workflowId ?? matched?.workflowId ?? existing.workflowId,
+          workflowStepIndex: event.workflowStepIndex ??
+              matched?.workflowStepIndex ??
+              existing.workflowStepIndex,
+          workflowStepTitle: event.workflowStepTitle ??
+              matched?.workflowStepTitle ??
+              existing.workflowStepTitle,
           modelId: event.modelId ?? existing.modelId,
           providerId: event.providerId ?? existing.providerId,
           notice: event.notice ?? existing.notice,
@@ -150,6 +309,10 @@ RoomSseApplyResult applyRoomSseEvent({
           providerId: event.providerId,
           notice: event.notice,
           seq: event.seq,
+          teamRole: event.teamRole,
+          workflowId: event.workflowId,
+          workflowStepIndex: event.workflowStepIndex,
+          workflowStepTitle: event.workflowStepTitle,
         ));
       }
       return RoomSseApplyResult(
@@ -157,11 +320,15 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: event.messageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
         latestNotice: event.notice,
       );
 
     case SseTokenEvent():
+      final matched = matchTurn(event.botId);
       final idx = findIndexById(event.messageId);
       if (idx >= 0) {
         final msg = list[idx];
@@ -170,9 +337,9 @@ RoomSseApplyResult applyRoomSseEvent({
           status: msg.status == 'awaiting_approval'
               ? 'awaiting_approval'
               : 'streaming',
-          senderBotId: msg.senderBotId ?? event.botId ?? activeTurn?.botId,
+          senderBotId: msg.senderBotId ?? event.botId ?? matched?.botId,
           senderBotName:
-              msg.senderBotName ?? event.botName ?? activeTurn?.botName,
+              msg.senderBotName ?? event.botName ?? matched?.botName,
         );
       } else {
         list.add(
@@ -188,6 +355,9 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: event.messageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
       );
 
@@ -222,6 +392,9 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: event.messageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
       );
 
@@ -259,6 +432,9 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: event.messageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
       );
 
@@ -313,6 +489,9 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: event.messageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
       );
 
@@ -374,13 +553,15 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: activeMessageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
       );
 
     case SseNoticeEvent():
-      final targetId = event.messageId ?? activeMessageId;
-      if (targetId != null) {
-        final idx = findIndexById(targetId);
+      if (event.messageId != null && event.messageId!.isNotEmpty) {
+        final idx = findIndexById(event.messageId!);
         if (idx >= 0) {
           final existing = list[idx].notice;
           final combined = (existing != null && existing.isNotEmpty)
@@ -388,12 +569,17 @@ RoomSseApplyResult applyRoomSseEvent({
               : event.message;
           list[idx] = list[idx].copyWith(notice: combined);
         }
+      } else if (event.message.isNotEmpty && !notices.contains(event.message)) {
+        notices.add(event.message);
       }
       return RoomSseApplyResult(
         messages: list,
         delegationsById: delegations,
         activeMessageId: activeMessageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
         latestNotice: event.message.isNotEmpty ? event.message : null,
       );
@@ -414,11 +600,15 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: targetId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
         latestNotice: event.message,
       );
 
     case SseMessageEndEvent():
+      String? endedBotId = event.botId;
       final idx = findIndexById(event.messageId);
       if (idx >= 0) {
         final finalStatus = switch (event.finishReason) {
@@ -426,17 +616,33 @@ RoomSseApplyResult applyRoomSseEvent({
           'error' => 'error',
           _ => 'complete',
         };
+        endedBotId ??= list[idx].senderBotId;
         list[idx] = list[idx].copyWith(
           status: finalStatus,
           usage: event.usage ?? list[idx].usage,
           notice: event.notice ?? list[idx].notice,
+          teamRole: event.teamRole ?? list[idx].teamRole,
+          workflowId: event.workflowId ?? list[idx].workflowId,
+          workflowStepIndex:
+              event.workflowStepIndex ?? list[idx].workflowStepIndex,
+          workflowStepTitle:
+              event.workflowStepTitle ?? list[idx].workflowStepTitle,
         );
       }
+      if (endedBotId != null && endedBotId.isNotEmpty) {
+        turns.remove(endedBotId);
+      }
+      final nextActiveTurn = turns.isNotEmpty ? turns.values.last : null;
       return RoomSseApplyResult(
         messages: list,
         delegationsById: delegations,
-        activeMessageId: null,
-        activeTurn: activeTurn,
+        activeMessageId:
+            activeMessageId == event.messageId ? null : activeMessageId,
+        activeTurn: nextActiveTurn,
+        activeTurns: turns,
+        clearActiveTurn: turns.isEmpty,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
         latestNotice: event.notice,
       );
@@ -446,7 +652,10 @@ RoomSseApplyResult applyRoomSseEvent({
         messages: list,
         delegationsById: delegations,
         activeMessageId: null,
+        activeTurns: const {},
         clearActiveTurn: true,
+        activeWorkflow: activeWorkflow?.copyWith(finished: true),
+        roomNotices: notices,
         lastRunSeq: nextSeq,
         runEndStatus: event.status,
         runTurnsExecuted: event.turnsExecuted,
@@ -459,6 +668,9 @@ RoomSseApplyResult applyRoomSseEvent({
         delegationsById: delegations,
         activeMessageId: activeMessageId,
         activeTurn: activeTurn,
+        activeTurns: turns,
+        activeWorkflow: activeWorkflow,
+        roomNotices: notices,
         lastRunSeq: nextSeq,
       );
   }
@@ -470,6 +682,8 @@ class RoomsState {
     this.bots = const [],
     this.selectedRoomId,
     this.messages = const [],
+    this.workflows = const [],
+    this.isLoadingWorkflows = false,
     this.delegationsById = const {},
     this.pendingApprovals = const [],
     this.resolvingApprovalIds = const {},
@@ -479,6 +693,9 @@ class RoomsState {
     this.isStopping = false,
     this.activeMessageId,
     this.activeTurn,
+    this.activeTurns = const {},
+    this.activeWorkflow,
+    this.roomNotices = const [],
     this.lastRunSeq = 0,
     this.lastRunEndStatus,
     this.lastRunTurnsExecuted,
@@ -493,6 +710,8 @@ class RoomsState {
   final List<BotModel> bots;
   final String? selectedRoomId;
   final List<MessageModel> messages;
+  final List<WorkflowModel> workflows;
+  final bool isLoadingWorkflows;
   final Map<String, DelegationRecordModel> delegationsById;
   final List<ToolApprovalModel> pendingApprovals;
   final Set<String> resolvingApprovalIds;
@@ -502,7 +721,16 @@ class RoomsState {
   final bool isStopping;
   final String? activeMessageId;
   final ActiveTurnInfo? activeTurn;
+  final Map<String, ActiveTurnInfo> activeTurns;
+  final ActiveWorkflowState? activeWorkflow;
+  final List<String> roomNotices;
   final int lastRunSeq;
+
+  List<ActiveTurnInfo> get activeTurnList {
+    if (activeTurns.isNotEmpty) return activeTurns.values.toList();
+    if (activeTurn != null) return [activeTurn!];
+    return const [];
+  }
   final RoomRunEndStatus? lastRunEndStatus;
   final int? lastRunTurnsExecuted;
   /// True after a 409 Conflict ("Room run already in progress").
@@ -537,6 +765,8 @@ class RoomsState {
     String? selectedRoomId,
     bool clearSelectedRoom = false,
     List<MessageModel>? messages,
+    List<WorkflowModel>? workflows,
+    bool? isLoadingWorkflows,
     Map<String, DelegationRecordModel>? delegationsById,
     List<ToolApprovalModel>? pendingApprovals,
     Set<String>? resolvingApprovalIds,
@@ -547,7 +777,11 @@ class RoomsState {
     String? activeMessageId,
     bool clearActiveMessageId = false,
     ActiveTurnInfo? activeTurn,
+    Map<String, ActiveTurnInfo>? activeTurns,
     bool clearActiveTurn = false,
+    ActiveWorkflowState? activeWorkflow,
+    bool clearActiveWorkflow = false,
+    List<String>? roomNotices,
     int? lastRunSeq,
     RoomRunEndStatus? lastRunEndStatus,
     bool clearRunEndStatus = false,
@@ -565,6 +799,8 @@ class RoomsState {
       selectedRoomId:
           clearSelectedRoom ? null : (selectedRoomId ?? this.selectedRoomId),
       messages: messages ?? this.messages,
+      workflows: workflows ?? this.workflows,
+      isLoadingWorkflows: isLoadingWorkflows ?? this.isLoadingWorkflows,
       delegationsById: delegationsById ?? this.delegationsById,
       pendingApprovals: pendingApprovals ?? this.pendingApprovals,
       resolvingApprovalIds: resolvingApprovalIds ?? this.resolvingApprovalIds,
@@ -576,6 +812,11 @@ class RoomsState {
           ? null
           : (activeMessageId ?? this.activeMessageId),
       activeTurn: clearActiveTurn ? null : (activeTurn ?? this.activeTurn),
+      activeTurns: clearActiveTurn ? const {} : (activeTurns ?? this.activeTurns),
+      activeWorkflow: clearActiveWorkflow
+          ? null
+          : (activeWorkflow ?? this.activeWorkflow),
+      roomNotices: roomNotices ?? this.roomNotices,
       lastRunSeq: lastRunSeq ?? this.lastRunSeq,
       lastRunEndStatus: clearRunEndStatus
           ? null
@@ -650,17 +891,21 @@ class RoomsController extends Notifier<RoomsState> {
     required String title,
     required List<String> botIds,
     String? roomInstructions,
-    RoomRoutingMode routingMode = 'round_robin',
+    RoomRoutingMode routingMode = 'leader',
+    String? leaderBotId,
     String? coordinatorBotId,
-    int maxBotTurns = 5,
+    int? maxBotTurns,
+    int workflowMaxTurns = 20,
   }) async {
     final created = await _roomsRepo.createRoom(
       title: title,
       botIds: botIds,
       roomInstructions: roomInstructions,
       routingMode: routingMode,
+      leaderBotId: leaderBotId,
       coordinatorBotId: coordinatorBotId,
       maxBotTurns: maxBotTurns,
+      workflowMaxTurns: workflowMaxTurns,
     );
     state = state.copyWith(
       rooms: [created, ...state.rooms.where((r) => r.id != created.id)],
@@ -675,9 +920,12 @@ class RoomsController extends Notifier<RoomsState> {
     String? roomInstructions,
     bool clearRoomInstructions = false,
     RoomRoutingMode? routingMode,
+    String? leaderBotId,
+    bool clearLeaderBotId = false,
     String? coordinatorBotId,
     bool clearCoordinatorBotId = false,
     int? maxBotTurns,
+    int? workflowMaxTurns,
   }) async {
     final updated = await _roomsRepo.updateRoom(
       roomId,
@@ -685,9 +933,12 @@ class RoomsController extends Notifier<RoomsState> {
       roomInstructions: roomInstructions,
       clearRoomInstructions: clearRoomInstructions,
       routingMode: routingMode,
+      leaderBotId: leaderBotId,
+      clearLeaderBotId: clearLeaderBotId,
       coordinatorBotId: coordinatorBotId,
       clearCoordinatorBotId: clearCoordinatorBotId,
       maxBotTurns: maxBotTurns,
+      workflowMaxTurns: workflowMaxTurns,
     );
     state = state.copyWith(
       rooms: state.rooms.map((r) => r.id == roomId ? updated : r).toList(),
@@ -738,6 +989,112 @@ class RoomsController extends Notifier<RoomsState> {
     return updated;
   }
 
+  void dismissWorkflowProgress() {
+    state = state.copyWith(clearActiveWorkflow: true);
+  }
+
+  void dismissRoomNotice(String message) {
+    state = state.copyWith(
+      roomNotices: state.roomNotices.where((n) => n != message).toList(),
+    );
+  }
+
+  Future<void> loadWorkflows(String roomId) async {
+    state = state.copyWith(isLoadingWorkflows: true);
+    try {
+      final wfs = await _roomsRepo.listWorkflows(roomId);
+      if (state.selectedRoomId == roomId) {
+        state = state.copyWith(workflows: wfs, isLoadingWorkflows: false);
+      }
+    } catch (_) {
+      if (state.selectedRoomId == roomId) {
+        state = state.copyWith(isLoadingWorkflows: false);
+      }
+    }
+  }
+
+  Future<WorkflowModel> createWorkflow(
+    String roomId, {
+    required String name,
+    String description = '',
+    String rules = '',
+    bool isDefault = false,
+    required List<WorkflowStepModel> steps,
+  }) async {
+    final created = await _roomsRepo.createWorkflow(
+      roomId,
+      name: name,
+      description: description,
+      rules: rules,
+      isDefault: isDefault,
+      steps: steps,
+    );
+    await loadWorkflows(roomId);
+    return created;
+  }
+
+  Future<WorkflowModel> updateWorkflow(
+    String roomId,
+    String workflowId, {
+    String? name,
+    String? description,
+    String? rules,
+    bool? isDefault,
+    List<WorkflowStepModel>? steps,
+  }) async {
+    final updated = await _roomsRepo.updateWorkflow(
+      workflowId,
+      name: name,
+      description: description,
+      rules: rules,
+      isDefault: isDefault,
+      steps: steps,
+    );
+    await loadWorkflows(roomId);
+    return updated;
+  }
+
+  Future<void> deleteWorkflow(String roomId, String workflowId) async {
+    await _roomsRepo.deleteWorkflow(workflowId);
+    await loadWorkflows(roomId);
+  }
+
+  /// Refreshes bots, rooms, and workflows on `workspace_changed` SSE events (§17.4–17.5).
+  Future<void> handleWorkspaceChanged(
+    SseWorkspaceChangedEvent event, {
+    bool refreshChatCatalog = true,
+  }) async {
+    try {
+      if (event.entity == 'bot') {
+        final results = await Future.wait([
+          _botsRepo.listBots(),
+          _roomsRepo.listRooms(),
+        ]);
+        state = state.copyWith(
+          bots: results[0] as List<BotModel>,
+          rooms: results[1] as List<RoomModel>,
+        );
+        if (refreshChatCatalog) {
+          try {
+            await ref.read(chatControllerProvider.notifier).refreshCatalog();
+          } catch (_) {}
+        }
+      } else if (event.entity == 'room') {
+        final rooms = await _roomsRepo.listRooms();
+        state = state.copyWith(rooms: rooms);
+      } else if (event.entity == 'workflow') {
+        final rooms = await _roomsRepo.listRooms();
+        state = state.copyWith(rooms: rooms);
+        final rid = state.selectedRoomId;
+        if (rid != null) {
+          await loadWorkflows(rid);
+        }
+      }
+    } catch (_) {
+      // Best-effort refresh; keep current UI state on transient failure.
+    }
+  }
+
   Future<void> selectRoom(String roomId) async {
     _streamCancel?.cancel('switch_room');
     _streamCancel = null;
@@ -746,9 +1103,13 @@ class RoomsController extends Notifier<RoomsState> {
     state = state.copyWith(
       selectedRoomId: roomId,
       isLoadingMessages: true,
+      isLoadingWorkflows: true,
+      workflows: const [],
       isRunning: false,
       clearActiveMessageId: true,
       clearActiveTurn: true,
+      clearActiveWorkflow: true,
+      roomNotices: const [],
       clearRunEndStatus: true,
       lastRunSeq: 0,
       activeRunConflict: false,
@@ -783,6 +1144,13 @@ class RoomsController extends Notifier<RoomsState> {
         // Older servers or empty rooms safely keep delegation map empty.
       }
 
+      List<WorkflowModel> workflows = state.workflows;
+      try {
+        workflows = await _roomsRepo.listWorkflows(roomId);
+      } catch (_) {
+        // Older servers or empty rooms safely keep workflow list empty.
+      }
+
       if (state.selectedRoomId != roomId) return;
 
       final rooms = state.rooms.any((r) => r.id == roomId)
@@ -792,6 +1160,8 @@ class RoomsController extends Notifier<RoomsState> {
       state = state.copyWith(
         rooms: rooms,
         messages: messages,
+        workflows: workflows,
+        isLoadingWorkflows: false,
         delegationsById: delegationsById,
         pendingApprovals: approvals,
         isLoadingMessages: false,
@@ -842,6 +1212,9 @@ class RoomsController extends Notifier<RoomsState> {
           userId: userId,
           activeMessageId: state.activeMessageId,
           activeTurn: state.activeTurn,
+          activeTurns: state.activeTurns,
+          activeWorkflow: state.activeWorkflow,
+          roomNotices: state.roomNotices,
           lastRunSeq: state.lastRunSeq,
           isReattach: true,
         );
@@ -853,7 +1226,10 @@ class RoomsController extends Notifier<RoomsState> {
           activeMessageId: applied.activeMessageId,
           clearActiveMessageId: applied.finished,
           activeTurn: applied.activeTurn,
+          activeTurns: applied.activeTurns,
           clearActiveTurn: applied.clearActiveTurn,
+          activeWorkflow: applied.activeWorkflow,
+          roomNotices: applied.roomNotices,
           lastRunSeq: applied.lastRunSeq,
           lastRunEndStatus: applied.runEndStatus,
           lastRunTurnsExecuted: applied.runTurnsExecuted,
@@ -863,6 +1239,9 @@ class RoomsController extends Notifier<RoomsState> {
         }
         if (event is SseToolApprovalRequiredEvent) {
           unawaited(_refreshApprovals());
+        }
+        if (applied.workspaceChanged != null) {
+          unawaited(handleWorkspaceChanged(applied.workspaceChanged!));
         }
         if (applied.finished) break;
       }
@@ -931,6 +1310,8 @@ class RoomsController extends Notifier<RoomsState> {
       lastRunSeq: 0,
       clearActiveMessageId: true,
       clearActiveTurn: true,
+      clearActiveWorkflow: true,
+      roomNotices: const [],
       clearRunEndStatus: true,
       activeRunConflict: false,
       needsMoreParticipants: false,
@@ -955,6 +1336,9 @@ class RoomsController extends Notifier<RoomsState> {
           userId: userId,
           activeMessageId: state.activeMessageId,
           activeTurn: state.activeTurn,
+          activeTurns: state.activeTurns,
+          activeWorkflow: state.activeWorkflow,
+          roomNotices: state.roomNotices,
           lastRunSeq: state.lastRunSeq,
           isReattach: false,
         );
@@ -964,7 +1348,10 @@ class RoomsController extends Notifier<RoomsState> {
           activeMessageId: applied.activeMessageId,
           clearActiveMessageId: applied.finished,
           activeTurn: applied.activeTurn,
+          activeTurns: applied.activeTurns,
           clearActiveTurn: applied.clearActiveTurn,
+          activeWorkflow: applied.activeWorkflow,
+          roomNotices: applied.roomNotices,
           lastRunSeq: applied.lastRunSeq,
           lastRunEndStatus: applied.runEndStatus,
           lastRunTurnsExecuted: applied.runTurnsExecuted,
@@ -974,6 +1361,9 @@ class RoomsController extends Notifier<RoomsState> {
         }
         if (event is SseToolApprovalRequiredEvent) {
           unawaited(_refreshApprovals());
+        }
+        if (applied.workspaceChanged != null) {
+          unawaited(handleWorkspaceChanged(applied.workspaceChanged!));
         }
         if (applied.finished) break;
       }
@@ -1027,13 +1417,15 @@ class RoomsController extends Notifier<RoomsState> {
     _streamingRoomId = null;
 
     final activeId = state.activeMessageId;
-    if (activeId != null) {
-      state = state.copyWith(
-        messages: state.messages
-            .map((m) => m.id == activeId ? m.copyWith(status: 'stopped') : m)
-            .toList(),
-      );
-    }
+    state = state.copyWith(
+      messages: state.messages
+          .map(
+            (m) => (m.id == activeId || (m.isAssistant && m.isStreaming))
+                ? m.copyWith(status: 'stopped')
+                : m,
+          )
+          .toList(),
+    );
 
     try {
       final res = await _roomsRepo.stopRoom(roomId);

@@ -16,6 +16,7 @@ import 'widgets/room_composer.dart';
 import 'widgets/room_form_dialog.dart';
 import 'widgets/room_inspector_panel.dart';
 import 'widgets/room_settings_sheet.dart';
+import 'widgets/workflow_form_dialog.dart';
 
 /// Multi-bot group rooms screen (/rooms and /rooms/:roomId).
 /// Desktop (>=840dp): persistent DesktopNavRail + room list sidebar + chat pane + collapsible inspector.
@@ -117,6 +118,61 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
     );
     if (created != null && mounted) {
       GoRouter.maybeOf(context)?.go('/rooms/${created.id}');
+    }
+  }
+
+  Future<void> _openWorkflowDialog(
+    RoomModel room,
+    Map<String, BotModel> botMap, {
+    WorkflowModel? existing,
+  }) async {
+    final resolved = room.participants
+        .map((p) => resolveParticipant(p, botMap))
+        .toList();
+    await showDialog<WorkflowModel>(
+      context: context,
+      builder: (_) => WorkflowFormDialog(
+        roomId: room.id,
+        participants: resolved,
+        existing: existing,
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteWorkflow(RoomModel room, WorkflowModel wf) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete workflow?'),
+        content: Text('Delete workflow "${wf.name}"? This cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_delete_workflow_button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref
+          .read(roomsControllerProvider.notifier)
+          .deleteWorkflow(room.id, wf.id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to delete workflow: $e')),
+        );
+      }
     }
   }
 
@@ -238,7 +294,7 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
                           subtitle: Text(
                             participantNames.isNotEmpty
                                 ? participantNames
-                                : (room.routingMode == 'coordinator' ? 'Coordinator' : 'Round Robin'),
+                                : 'Team Leader',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -422,6 +478,233 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
     );
   }
 
+  Widget _buildWorkflowProgressBanner(
+    BuildContext context,
+    RoomsState state,
+    RoomModel room,
+  ) {
+    final wf = state.activeWorkflow;
+    if (wf == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final botMap = state.botMap;
+    final resolvedById = {
+      for (final p in room.participants)
+        p.botId: resolveParticipant(p, botMap).name,
+    };
+
+    return Container(
+      key: const Key('workflow_progress_banner'),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.account_tree_outlined, size: 15, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  wf.workflowName,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: (wf.finished ? Colors.green : scheme.primary)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '${wf.steps.length}/${wf.totalSteps} steps',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: wf.finished ? Colors.green.shade700 : scheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (wf.finished) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  key: const Key('dismiss_workflow_progress_button'),
+                  tooltip: 'Dismiss workflow progress',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: () => ref
+                      .read(roomsControllerProvider.notifier)
+                      .dismissWorkflowProgress(),
+                ),
+              ],
+            ],
+          ),
+          if (wf.steps.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final step in wf.steps)
+                  Builder(
+                    builder: (context) {
+                      final botNames = step.botIds
+                          .map((id) => resolvedById[id] ?? botMap[id]?.name ?? 'Bot')
+                          .join(', ');
+                      final Color statusColor = switch (step.status) {
+                        'completed' => Colors.green,
+                        'failed' => scheme.error,
+                        'skipped' || 'stopped' => scheme.tertiary,
+                        _ => scheme.primary,
+                      };
+                      final Widget statusIcon = switch (step.status) {
+                        'running' => SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: statusColor,
+                            ),
+                          ),
+                        'completed' => Icon(
+                            Icons.check_circle_outline,
+                            size: 13,
+                            color: statusColor,
+                          ),
+                        'failed' => Icon(
+                            Icons.error_outline,
+                            size: 13,
+                            color: statusColor,
+                          ),
+                        _ => Icon(
+                            Icons.warning_amber_rounded,
+                            size: 13,
+                            color: statusColor,
+                          ),
+                      };
+                      final label =
+                          formatStepLabel(step.stepIndex, step.stepTitle) ??
+                              'Step ${step.stepIndex + 1}';
+                      return Container(
+                        key: Key('workflow_progress_step_${step.stepIndex}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: statusColor.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 2,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            statusIcon,
+                            Text(
+                              label,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (step.mode == 'parallel')
+                              Text(
+                                'parallel',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.primary,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            if (botNames.isNotEmpty)
+                              Text(
+                                '· $botNames',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRoomNoticesBanner(BuildContext context, RoomsState state) {
+    if (state.roomNotices.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      key: const Key('room_notices_banner'),
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final notice in state.roomNotices)
+            Container(
+              margin: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: scheme.tertiaryContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.info_outline,
+                    size: 15,
+                    color: scheme.onTertiaryContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      notice,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onTertiaryContainer,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Dismiss notice',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    icon: Icon(
+                      Icons.close,
+                      size: 15,
+                      color: scheme.onTertiaryContainer,
+                    ),
+                    onPressed: () => ref
+                        .read(roomsControllerProvider.notifier)
+                        .dismissRoomNotice(notice),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRoomChatPane(
     BuildContext context,
     RoomsState state,
@@ -475,47 +758,55 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
         const ReconnectBanner(),
         _buildRecoveryBanners(context, state, room),
         _buildRunStatusBanner(context, state),
-        if (state.activeTurn != null)
-          Container(
-            key: const Key('room_active_turn_banner'),
-            margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: getBotAccent(
-                state.activeTurn!.botId,
-                index: participantIndex[state.activeTurn!.botId],
-              ).backgroundFor(theme.brightness),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: getBotAccent(
-                      state.activeTurn!.botId,
-                      index: participantIndex[state.activeTurn!.botId],
-                    ).primary,
-                  ),
+        if (state.activeTurnList.isNotEmpty)
+          Builder(
+            builder: (context) {
+              final turns = state.activeTurnList;
+              final primaryTurn = turns.last;
+              final accent = getBotAccent(
+                primaryTurn.botId,
+                index: participantIndex[primaryTurn.botId],
+              );
+              final names = turns.map((t) => t.botName).join(', ');
+              final verb = turns.length > 1
+                  ? 'are responding in parallel'
+                  : 'is responding';
+              return Container(
+                key: const Key('room_active_turn_banner'),
+                margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: accent.backgroundFor(theme.brightness),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '${state.activeTurn!.botName} is responding • Turn ${state.activeTurn!.turnIndex}/${state.activeTurn!.maxTurns}',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: getBotAccent(
-                        state.activeTurn!.botId,
-                        index: participantIndex[state.activeTurn!.botId],
-                      ).primary,
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: accent.primary,
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '$names $verb • Turn ${primaryTurn.turnIndex}/${primaryTurn.maxTurns}',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: accent.primary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
+        _buildWorkflowProgressBanner(context, state, room),
+        _buildRoomNoticesBanner(context, state),
         Expanded(
           child: state.isLoadingMessages
               ? const Center(child: CircularProgressIndicator())
@@ -535,7 +826,14 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Type @ to mention a specific bot, or send a message for ${room.routingMode == 'coordinator' ? 'coordinator routing' : 'round-robin replies'}.',
+                              (() {
+                                final lid = getRoomLeaderBotId(room);
+                                final lname = room.participants
+                                    .where((p) => p.botId == lid)
+                                    .map((p) => resolveParticipant(p, botMap).name)
+                                    .firstOrNull;
+                                return 'Send a message to ${lname != null ? '$lname (team leader)' : 'the team leader'}, or type @ to involve specific members.';
+                              })(),
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -567,9 +865,13 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
                                 index: speakerIdx,
                               )
                             : null;
+                        final leaderBotId = getRoomLeaderBotId(room);
                         return MessageBubble(
                           message: msg,
                           showSpeakerHeader: msg.isAssistant,
+                          isLeader: msg.isAssistant &&
+                              speakerId != null &&
+                              speakerId == leaderBotId,
                           speakerName:
                               msg.senderBotName ?? resolvedSpeaker?.name,
                           speakerAvatarIcon: resolvedSpeaker?.avatarIcon,
@@ -705,11 +1007,36 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             if (room != null)
-              Text(
-                '${room.participants.length} bots • ${room.routingMode == 'coordinator' ? 'Coordinator' : 'Round Robin'} • Max ${room.maxBotTurns} turns',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+              Builder(
+                builder: (context) {
+                  final lid = getRoomLeaderBotId(room);
+                  final lname = room.participants
+                      .where((p) => p.botId == lid)
+                      .map((p) => resolveParticipant(p, state.botMap).name)
+                      .firstOrNull;
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.workspace_premium,
+                        size: 13,
+                        color: Colors.amber.shade700,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          '${lname != null ? 'Leader: $lname' : 'Leader'} • ${room.participants.length} bots • Budget ${room.workflowMaxTurns} turns',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
           ],
         ),
@@ -762,10 +1089,19 @@ class _RoomsScreenState extends ConsumerState<RoomsScreen> {
                     room: room,
                     botMap: state.botMap,
                     messages: state.messages,
+                    workflows: state.workflows,
                     pendingApprovals: state.roomPendingApprovals,
                     resolvingApprovalIds: state.resolvingApprovalIds,
                     onClose: () => setState(() => _showInspector = false),
                     onEditSettings: () => _openSettingsSheet(room, state.bots),
+                    onCreateWorkflow: () =>
+                        _openWorkflowDialog(room, state.botMap),
+                    onEditWorkflow: (wf) => _openWorkflowDialog(
+                      room,
+                      state.botMap,
+                      existing: wf,
+                    ),
+                    onDeleteWorkflow: (wf) => _confirmDeleteWorkflow(room, wf),
                     onApproveTool: (id) => ref
                         .read(roomsControllerProvider.notifier)
                         .resolveApproval(approvalId: id, approve: true),

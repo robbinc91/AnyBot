@@ -61,6 +61,11 @@ abstract final class ApiEndpoints {
   static String roomStream(String id) => '/api/v1/rooms/$id/stream';
   static String roomStop(String id) => '/api/v1/rooms/$id/stop';
 
+  // Workflows & Management Audit (M5)
+  static String roomWorkflows(String roomId) => '/api/v1/rooms/$roomId/workflows';
+  static String workflow(String id) => '/api/v1/workflows/$id';
+  static const String managementAudit = '/api/v1/management-audit';
+
   // Files
   static const String files = '/api/v1/files';
   static String file(String id) => '/api/v1/files/$id';

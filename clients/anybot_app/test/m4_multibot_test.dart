@@ -257,20 +257,25 @@ class _FakeRoomsRepo extends RoomsRepository {
   }
 
   @override
+  Future<List<WorkflowModel>> listWorkflows(String roomId) async => const [];
+
+  @override
   Future<RoomModel> createRoom({
     required String title,
     required List<String> botIds,
     String? roomInstructions,
-    RoomRoutingMode routingMode = 'round_robin',
+    RoomRoutingMode routingMode = 'leader',
+    String? leaderBotId,
     String? coordinatorBotId,
-    int maxBotTurns = 5,
+    int? maxBotTurns,
+    int workflowMaxTurns = 20,
   }) async {
     final created = _makeRoom(
       id: 'r-new',
       title: title,
       routingMode: routingMode,
       coordinatorBotId: coordinatorBotId,
-      maxBotTurns: maxBotTurns,
+      maxBotTurns: maxBotTurns ?? 5,
       participants: [
         for (var i = 0; i < botIds.length; i++)
           RoomParticipantModel(
@@ -279,6 +284,9 @@ class _FakeRoomsRepo extends RoomsRepository {
             botName: _testBots.firstWhere((b) => b.id == botIds[i]).name,
           ),
       ],
+    ).copyWith(
+      leaderBotId: leaderBotId,
+      workflowMaxTurns: workflowMaxTurns,
     );
     rooms = [created, ...rooms];
     return created;
@@ -685,7 +693,7 @@ void main() {
       );
     });
 
-    testWidgets('RoomFormDialog enforces >=2 participants and coordinator selection',
+    testWidgets('RoomFormDialog enforces >=2 participants and leader selection',
         (tester) async {
       final roomsRepo = _FakeRoomsRepo();
       await tester.pumpWidget(
@@ -714,13 +722,13 @@ void main() {
       expect(find.byKey(const Key('room_form_error')), findsOneWidget);
       expect(find.textContaining('at least 2 bots'), findsOneWidget);
 
-      // Select second bot and switch to coordinator mode
+      // Select second bot and verify leader picker & workflow turn budget replace routing selector
       await tester.ensureVisible(find.byKey(const Key('room_bot_checkbox_b-backend')));
       await tester.tap(find.byKey(const Key('room_bot_checkbox_b-backend')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Coordinator'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('room_coordinator_dropdown')), findsOneWidget);
+      expect(find.byKey(const Key('room_leader_dropdown')), findsOneWidget);
+      expect(find.byKey(const Key('room_workflow_max_turns_slider')), findsOneWidget);
+      expect(find.byKey(const Key('room_routing_mode_selector')), findsNothing);
     });
 
     testWidgets('RoomSettingsSheet enforces >=2 participants on remove',

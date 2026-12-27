@@ -8,6 +8,7 @@ import '../models/bot.dart';
 import '../models/file_record.dart';
 import '../models/message.dart';
 import 'delegation_card.dart';
+import 'management_action_card.dart';
 import 'markdown_message.dart';
 import 'tool_call_card.dart';
 
@@ -23,6 +24,7 @@ class MessageBubble extends StatelessWidget {
     this.delegationsById = const {},
     this.botMap = const {},
     this.showSpeakerHeader = false,
+    this.isLeader = false,
     this.speakerName,
     this.speakerAvatarIcon,
     this.speakerAccent,
@@ -37,6 +39,7 @@ class MessageBubble extends StatelessWidget {
   final Map<String, DelegationRecordModel> delegationsById;
   final Map<String, BotModel> botMap;
   final bool showSpeakerHeader;
+  final bool isLeader;
   final String? speakerName;
   final String? speakerAvatarIcon;
   final BotAccent? speakerAccent;
@@ -51,6 +54,16 @@ class MessageBubble extends StatelessWidget {
         (showSpeakerHeader && !isUser
             ? getBotAccent(message.senderBotId ?? effectiveSpeakerName)
             : null);
+    final isFinalAnswer = message.isFinalAnswer;
+    final isLeaderPlan = message.isLeaderPlan;
+    final isMemberContribution = message.isMemberContribution;
+    final stepLabel = formatStepLabel(
+      message.workflowStepIndex,
+      message.workflowStepTitle,
+    );
+    final finalAnswerColor = theme.brightness == Brightness.dark
+        ? Colors.green.shade300
+        : Colors.green.shade700;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -64,29 +77,75 @@ class MessageBubble extends StatelessWidget {
             crossAxisAlignment:
                 isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             children: [
-              // Per-bot attributed speaker header for group rooms (AC-13.9, AC-13.12)
-              if (!isUser && showSpeakerHeader && effectiveSpeakerName != null)
+              // Per-bot attributed speaker header + M5 team role/step badges (AC-13.9, AC-14.14)
+              if (!isUser &&
+                  ((showSpeakerHeader && effectiveSpeakerName != null) ||
+                      isFinalAnswer ||
+                      isLeaderPlan ||
+                      isMemberContribution ||
+                      stepLabel != null))
                 Padding(
                   padding: const EdgeInsets.only(bottom: 5),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      _BotBadgeAvatar(
-                        name: effectiveSpeakerName,
-                        avatarIcon: speakerAvatarIcon,
-                        accent: effectiveAccent!,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        effectiveSpeakerName,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: effectiveAccent.primary,
-                          fontWeight: FontWeight.w700,
+                      if (showSpeakerHeader && effectiveSpeakerName != null) ...[
+                        _BotBadgeAvatar(
+                          name: effectiveSpeakerName,
+                          avatarIcon: speakerAvatarIcon,
+                          accent: effectiveAccent!,
                         ),
-                      ),
-                      if (message.modelId != null &&
-                          message.modelId!.isNotEmpty) ...[
-                        const SizedBox(width: 6),
+                        if (isLeader)
+                          Icon(
+                            Icons.workspace_premium,
+                            key: Key('leader_crown_${message.id}'),
+                            size: 15,
+                            color: Colors.amber.shade700,
+                          ),
+                        Text(
+                          effectiveSpeakerName,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: effectiveAccent.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                      if (isFinalAnswer)
+                        _RolePill(
+                          key: Key('final_answer_badge_${message.id}'),
+                          icon: Icons.check_circle_outline,
+                          label: 'Final Answer',
+                          color: finalAnswerColor,
+                        ),
+                      if (isLeaderPlan)
+                        _RolePill(
+                          key: Key('leader_plan_badge_${message.id}'),
+                          icon: Icons.alt_route,
+                          label: 'Leader Plan',
+                          color: scheme.primary,
+                        ),
+                      if (isMemberContribution)
+                        _RolePill(
+                          key: Key('member_step_badge_${message.id}'),
+                          icon: Icons.account_tree_outlined,
+                          label: stepLabel ?? 'Member Contribution',
+                          color: scheme.secondary,
+                        ),
+                      if (!isMemberContribution &&
+                          !isFinalAnswer &&
+                          !isLeaderPlan &&
+                          stepLabel != null)
+                        _RolePill(
+                          key: Key('workflow_step_badge_${message.id}'),
+                          icon: Icons.account_tree_outlined,
+                          label: stepLabel,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      if (showSpeakerHeader &&
+                          message.modelId != null &&
+                          message.modelId!.isNotEmpty)
                         Text(
                           message.modelId!,
                           style: theme.textTheme.labelSmall?.copyWith(
@@ -94,7 +153,6 @@ class MessageBubble extends StatelessWidget {
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
-                      ],
                     ],
                   ),
                 ),
@@ -176,6 +234,22 @@ class MessageBubble extends StatelessWidget {
                       onOpenConversation: onOpenConversation,
                     );
                   }
+                  if (isManagementTool(tc.name)) {
+                    return ManagementActionCard(
+                      toolCall: tc,
+                      isResolving: tc.approvalId != null &&
+                          resolvingApprovalIds.contains(tc.approvalId),
+                      onApprove: (tc.approvalId != null && onApproveTool != null)
+                          ? () => onApproveTool!(tc.approvalId!)
+                          : null,
+                      onDeny: (tc.approvalId != null && onDenyTool != null)
+                          ? () => onDenyTool!(tc.approvalId!)
+                          : null,
+                      callerBotName:
+                          showSpeakerHeader ? effectiveSpeakerName : tc.botName,
+                      callerBotAccent: effectiveAccent,
+                    );
+                  }
                   return ToolCallCard(
                     toolCall: tc,
                     isResolving: tc.approvalId != null &&
@@ -204,30 +278,45 @@ class MessageBubble extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: isUser
                           ? scheme.primaryContainer
-                          : scheme.surfaceContainerLow,
+                          : isFinalAnswer
+                              ? Colors.green.withValues(
+                                  alpha: theme.brightness == Brightness.dark
+                                      ? 0.14
+                                      : 0.08,
+                                )
+                              : scheme.surfaceContainerLow,
                       borderRadius: BorderRadius.circular(14),
                       border: isUser
                           ? null
                           : Border.all(
-                              color: effectiveAccent != null
-                                  ? effectiveAccent.primary
-                                      .withValues(alpha: 0.35)
-                                  : scheme.outlineVariant,
+                              color: isFinalAnswer
+                                  ? finalAnswerColor.withValues(alpha: 0.7)
+                                  : effectiveAccent != null
+                                      ? effectiveAccent.primary
+                                          .withValues(alpha: 0.35)
+                                      : scheme.outlineVariant,
+                              width: isFinalAnswer ? 1.5 : 1,
                             ),
                     ),
                     child: Stack(
                       children: [
-                        if (!isUser && effectiveAccent != null)
+                        if (!isUser && (isFinalAnswer || effectiveAccent != null))
                           Positioned(
                             left: 0,
                             top: 0,
                             bottom: 0,
                             width: 4,
-                            child: ColoredBox(color: effectiveAccent.primary),
+                            child: ColoredBox(
+                              color: isFinalAnswer
+                                  ? finalAnswerColor
+                                  : effectiveAccent!.primary,
+                            ),
                           ),
                         Padding(
                           padding: EdgeInsets.fromLTRB(
-                            !isUser && effectiveAccent != null ? 16 : 14,
+                            !isUser && (isFinalAnswer || effectiveAccent != null)
+                                ? 16
+                                : 14,
                             10,
                             14,
                             10,
@@ -397,6 +486,46 @@ class _AuthImageThumbnail extends ConsumerWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+
+class _RolePill extends StatelessWidget {
+  const _RolePill({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: color,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+        ],
       ),
     );
   }

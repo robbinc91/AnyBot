@@ -45,6 +45,10 @@ sealed class SseEvent {
           avatarIcon: map['avatar_icon']?.toString(),
           turnIndex: (map['turn_index'] as num?)?.toInt() ?? 1,
           maxTurns: (map['max_turns'] as num?)?.toInt() ?? 5,
+          teamRole: map['team_role']?.toString(),
+          workflowId: map['workflow_id']?.toString(),
+          workflowStepIndex: (map['workflow_step_index'] as num?)?.toInt(),
+          workflowStepTitle: map['workflow_step_title']?.toString(),
         );
       case 'message_start':
         return SseMessageStartEvent(
@@ -61,6 +65,10 @@ sealed class SseEvent {
           botName:
               map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
           avatarIcon: map['avatar_icon']?.toString(),
+          teamRole: map['team_role']?.toString(),
+          workflowId: map['workflow_id']?.toString(),
+          workflowStepIndex: (map['workflow_step_index'] as num?)?.toInt(),
+          workflowStepTitle: map['workflow_step_title']?.toString(),
         );
       case 'token':
         return SseTokenEvent(
@@ -156,6 +164,55 @@ sealed class SseEvent {
           botId: map['bot_id']?.toString() ?? map['sender_bot_id']?.toString(),
           botName:
               map['bot_name']?.toString() ?? map['sender_bot_name']?.toString(),
+          teamRole: map['team_role']?.toString(),
+          workflowId: map['workflow_id']?.toString(),
+          workflowStepIndex: (map['workflow_step_index'] as num?)?.toInt(),
+          workflowStepTitle: map['workflow_step_title']?.toString(),
+        );
+      case 'workflow_start':
+        return SseWorkflowStartEvent(
+          id: id,
+          seq: seq,
+          workflowId: map['workflow_id']?.toString() ?? '',
+          workflowName: map['workflow_name']?.toString() ?? 'Workflow',
+          totalSteps: (map['total_steps'] as num?)?.toInt() ?? 0,
+        );
+      case 'workflow_step_start':
+        return SseWorkflowStepStartEvent(
+          id: id,
+          seq: seq,
+          workflowId: map['workflow_id']?.toString() ?? '',
+          stepIndex: (map['step_index'] as num?)?.toInt() ?? 0,
+          stepTitle: map['step_title']?.toString() ?? '',
+          mode: map['mode']?.toString() == 'parallel'
+              ? 'parallel'
+              : 'sequential',
+          botIds: map['bot_ids'] is List
+              ? (map['bot_ids'] as List).map((e) => e.toString()).toList()
+              : const [],
+        );
+      case 'workflow_step_end':
+        return SseWorkflowStepEndEvent(
+          id: id,
+          seq: seq,
+          workflowId: map['workflow_id']?.toString() ?? '',
+          stepIndex: (map['step_index'] as num?)?.toInt() ?? 0,
+          status: map['status']?.toString() ?? 'completed',
+        );
+      case 'team_role_update':
+        return SseTeamRoleUpdateEvent(
+          id: id,
+          seq: seq,
+          messageId: map['message_id']?.toString() ?? '',
+          teamRole: map['team_role']?.toString() ?? 'final_answer',
+        );
+      case 'workspace_changed':
+        return SseWorkspaceChangedEvent(
+          id: id,
+          seq: seq,
+          entity: map['entity']?.toString() ?? 'bot',
+          action: map['action']?.toString() ?? 'updated',
+          targetId: map['id']?.toString() ?? '',
         );
       case 'room_run_end':
         return SseRoomRunEndEvent(
@@ -207,6 +264,10 @@ class SseTurnStartEvent extends SseEvent {
     this.avatarIcon,
     required this.turnIndex,
     required this.maxTurns,
+    this.teamRole,
+    this.workflowId,
+    this.workflowStepIndex,
+    this.workflowStepTitle,
   });
 
   final String botId;
@@ -214,6 +275,10 @@ class SseTurnStartEvent extends SseEvent {
   final String? avatarIcon;
   final int turnIndex;
   final int maxTurns;
+  final String? teamRole;
+  final String? workflowId;
+  final int? workflowStepIndex;
+  final String? workflowStepTitle;
 }
 
 class SseMessageStartEvent extends SseEvent {
@@ -230,6 +295,10 @@ class SseMessageStartEvent extends SseEvent {
     this.botId,
     this.botName,
     this.avatarIcon,
+    this.teamRole,
+    this.workflowId,
+    this.workflowStepIndex,
+    this.workflowStepTitle,
   });
 
   final String conversationId;
@@ -242,6 +311,10 @@ class SseMessageStartEvent extends SseEvent {
   final String? botId;
   final String? botName;
   final String? avatarIcon;
+  final String? teamRole;
+  final String? workflowId;
+  final int? workflowStepIndex;
+  final String? workflowStepTitle;
 }
 
 class SseTokenEvent extends SseEvent {
@@ -398,6 +471,10 @@ class SseMessageEndEvent extends SseEvent {
     this.notice,
     this.botId,
     this.botName,
+    this.teamRole,
+    this.workflowId,
+    this.workflowStepIndex,
+    this.workflowStepTitle,
   });
 
   final String messageId;
@@ -406,6 +483,82 @@ class SseMessageEndEvent extends SseEvent {
   final String? notice;
   final String? botId;
   final String? botName;
+  final String? teamRole;
+  final String? workflowId;
+  final int? workflowStepIndex;
+  final String? workflowStepTitle;
+}
+
+class SseWorkflowStartEvent extends SseEvent {
+  const SseWorkflowStartEvent({
+    super.id,
+    super.seq,
+    required this.workflowId,
+    required this.workflowName,
+    required this.totalSteps,
+  });
+
+  final String workflowId;
+  final String workflowName;
+  final int totalSteps;
+}
+
+class SseWorkflowStepStartEvent extends SseEvent {
+  const SseWorkflowStepStartEvent({
+    super.id,
+    super.seq,
+    required this.workflowId,
+    required this.stepIndex,
+    required this.stepTitle,
+    required this.mode,
+    required this.botIds,
+  });
+
+  final String workflowId;
+  final int stepIndex;
+  final String stepTitle;
+  final String mode; // sequential | parallel
+  final List<String> botIds;
+}
+
+class SseWorkflowStepEndEvent extends SseEvent {
+  const SseWorkflowStepEndEvent({
+    super.id,
+    super.seq,
+    required this.workflowId,
+    required this.stepIndex,
+    required this.status,
+  });
+
+  final String workflowId;
+  final int stepIndex;
+  final String status; // completed | skipped | failed | stopped
+}
+
+class SseTeamRoleUpdateEvent extends SseEvent {
+  const SseTeamRoleUpdateEvent({
+    super.id,
+    super.seq,
+    required this.messageId,
+    required this.teamRole,
+  });
+
+  final String messageId;
+  final String teamRole;
+}
+
+class SseWorkspaceChangedEvent extends SseEvent {
+  const SseWorkspaceChangedEvent({
+    super.id,
+    super.seq,
+    required this.entity,
+    required this.action,
+    required this.targetId,
+  });
+
+  final String entity; // bot | room | workflow
+  final String action; // created | updated | deleted
+  final String targetId;
 }
 
 class SseRoomRunEndEvent extends SseEvent {

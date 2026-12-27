@@ -136,6 +136,10 @@ class MessageModel {
     this.modelId,
     this.senderBotId,
     this.senderBotName,
+    this.teamRole,
+    this.workflowId,
+    this.workflowStepIndex,
+    this.workflowStepTitle,
     this.usage,
     this.error,
     this.notice,
@@ -156,6 +160,10 @@ class MessageModel {
   final String? modelId;
   final String? senderBotId;
   final String? senderBotName;
+  final String? teamRole; // leader_plan | member | final_answer
+  final String? workflowId;
+  final int? workflowStepIndex; // 0-based
+  final String? workflowStepTitle;
   final Map<String, dynamic>? usage;
   final String? error;
   final String? notice;
@@ -165,6 +173,9 @@ class MessageModel {
   final DateTime updatedAt;
 
   bool get isUser => role == 'user';
+  bool get isFinalAnswer => !isUser && teamRole == 'final_answer';
+  bool get isLeaderPlan => !isUser && teamRole == 'leader_plan';
+  bool get isMemberContribution => !isUser && teamRole == 'member';
   bool get isAssistant => role == 'assistant';
   bool get isStreaming =>
       status == 'pending' || status == 'streaming' || status == 'awaiting_approval';
@@ -178,6 +189,10 @@ class MessageModel {
     String? modelId,
     String? senderBotId,
     String? senderBotName,
+    String? teamRole,
+    String? workflowId,
+    int? workflowStepIndex,
+    String? workflowStepTitle,
     Map<String, dynamic>? usage,
     String? error,
     bool clearError = false,
@@ -198,6 +213,10 @@ class MessageModel {
       modelId: modelId ?? this.modelId,
       senderBotId: senderBotId ?? this.senderBotId,
       senderBotName: senderBotName ?? this.senderBotName,
+      teamRole: teamRole ?? this.teamRole,
+      workflowId: workflowId ?? this.workflowId,
+      workflowStepIndex: workflowStepIndex ?? this.workflowStepIndex,
+      workflowStepTitle: workflowStepTitle ?? this.workflowStepTitle,
       usage: usage ?? this.usage,
       error: clearError ? null : (error ?? this.error),
       notice: notice ?? this.notice,
@@ -229,6 +248,10 @@ class MessageModel {
       senderBotId: json['sender_bot_id']?.toString() ?? json['bot_id']?.toString(),
       senderBotName:
           json['sender_bot_name']?.toString() ?? json['bot_name']?.toString(),
+      teamRole: json['team_role']?.toString(),
+      workflowId: json['workflow_id']?.toString(),
+      workflowStepIndex: (json['workflow_step_index'] as num?)?.toInt(),
+      workflowStepTitle: json['workflow_step_title']?.toString(),
       usage: json['usage'] is Map
           ? Map<String, dynamic>.from(json['usage'] as Map)
           : null,
