@@ -76,7 +76,7 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 | Task ID | Branch | Owner | Scope / ACs | Status |
 | :--- | :--- | :--- | :--- | :--- |
 | M5-PM-1 | `pm/m5-requirements` | Product Manager | Milestone 5 requirements (`AC-14.1`–`AC-14.15`) in `docs/requirements.md` §4.14. | Done (merged) |
-| M5-BE-1 | `backend/m5-teams-workflows` | Backend Engineer | Alembic `0005`, default-bot protection and management tools, audit, workflows, leader routing. AC-14.1–14.13, 14.15 | In Progress |
+| M5-BE-1 | `backend/m5-teams-workflows` | Backend Engineer | Alembic `0005`, default-bot protection and management tools, audit, workflows, leader routing. AC-14.1–14.13, 14.15 | Review fixes in progress |
 | M5-FE-1 | `frontend/m5-pwa-teams` | Frontend Engineer | PWA default bot, leader, workflows, team timeline. AC-14.14–14.15 | Done (merged) |
 | M5-FE-2 | `frontend/m5-flutter-teams` | Frontend Engineer | Flutter parity. AC-14.14–14.15 | Done (merged) |
 | M5-QA-1 | `qa/m5-test-plan`, `qa/m5-test-suite` | QA Engineer | Test plan and verification. AC-14.1–14.15 | Phase 1 Done (plan merged); Phase 2 waits for M5-BE-1, M5-FE-1, M5-FE-2 |
