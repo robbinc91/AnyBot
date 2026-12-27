@@ -212,6 +212,10 @@ async def list_messages(
             seq=m.seq,
             sender_bot_id=m.sender_bot_id,
             sender_bot_name=m.sender_bot_name,
+            team_role=m.team_role,  # type: ignore[arg-type]
+            workflow_id=m.workflow_id,
+            workflow_step_index=m.workflow_step_index,
+            workflow_step_title=m.workflow_step_title,
             files=files_by_msg.get(m.id, []),
             created_at=m.created_at,
             updated_at=m.updated_at,

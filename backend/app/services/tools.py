@@ -15,7 +15,9 @@ from app.services.settings import get_sandbox_limits
 from app.services.web_tools import run_web_fetch, run_web_search
 
 ToolRisk = Literal["read", "write", "exec", "network"]
-ToolCategory = Literal["memory", "shell", "web_search", "routine", "mcp", "delegation"]
+ToolCategory = Literal[
+    "memory", "shell", "web_search", "routine", "mcp", "delegation", "management", "leader"
+]
 
 
 @dataclass
@@ -59,6 +61,9 @@ class ToolSpec:
     risk: ToolRisk
     category: ToolCategory
     handler: ToolHandler
+    pre_validate: (
+        Callable[[ToolContext, dict[str, Any]], Awaitable[ToolExecutionOutput | None]] | None
+    ) = None
 
     def to_openai_tool(self) -> dict[str, Any]:
         return {

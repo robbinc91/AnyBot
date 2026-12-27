@@ -128,7 +128,9 @@ async def test_sse_stream_headers_events_autotitle_and_multiturn(client):
     # Auto-titled from first message & system prompt + temperature forwarded.
     conv_after = (await client.get(f"/api/v1/conversations/{conv['id']}", headers=hdr)).json()
     assert conv_after["title"] == "Greet me briefly please"
-    assert seen_payloads[0]["messages"][0] == {"role": "system", "content": "Always be helpful."}
+    assert seen_payloads[0]["messages"][0]["role"] == "system"
+    assert seen_payloads[0]["messages"][0]["content"].startswith("Always be helpful.")
+    assert "[Default Bot Workspace Oversight]" in seen_payloads[0]["messages"][0]["content"]
     assert seen_payloads[0]["temperature"] == 0.3
 
     # Multi-turn sends prior history in order.

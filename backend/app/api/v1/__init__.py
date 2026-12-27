@@ -16,6 +16,7 @@ from app.api.v1 import (
     rooms,
     routines,
     users,
+    workflows,
 )
 
 api_router = APIRouter()
@@ -32,3 +33,4 @@ api_router.include_router(memories.router)
 api_router.include_router(approvals.router)
 api_router.include_router(routines.router)
 api_router.include_router(mcp.router)
+api_router.include_router(workflows.router)

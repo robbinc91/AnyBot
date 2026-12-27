@@ -63,6 +63,7 @@ async def create_bot(
     *,
     payload: BotCreateRequest,
     user: User,
+    commit: bool = True,
 ) -> Bot:
     if payload.provider_id is not None:
         await get_visible_provider(db, provider_id=payload.provider_id, user=user)
@@ -88,8 +89,11 @@ async def create_bot(
         updated_at=now,
     )
     db.add(bot)
-    await db.commit()
-    await db.refresh(bot)
+    if commit:
+        await db.commit()
+        await db.refresh(bot)
+    else:
+        await db.flush()
     return bot
 
 
@@ -202,6 +206,8 @@ async def delete_bot(
     conversations_action: str = "archive",
 ) -> None:
     bot = await get_owned_bot(db, bot_id=bot_id, user=user)
+    if bot.is_default:
+        raise AppError(409, "The default bot cannot be deleted.", "default_bot_undeletable")
 
     if conversations_action == "delete":
         await db.execute(
@@ -217,7 +223,11 @@ async def delete_bot(
             .values(bot_id=None, is_archived=True, updated_at=utcnow())
         )
 
-    # §16.4 #8: fall back coordinator_bot_id on rooms where this bot was coordinator.
+    await db.execute(
+        delete(ConversationParticipant).where(ConversationParticipant.bot_id == bot.id)
+    )
+
+    # §17.3: promote lowest-position remaining participant when leader is deleted.
     coord_rooms_res = await db.execute(
         select(Conversation).where(
             Conversation.user_id == user.id,
@@ -228,9 +238,11 @@ async def delete_bot(
     for room in coord_rooms_res.scalars().all():
         rem_res = await db.execute(
             select(ConversationParticipant.bot_id)
+            .join(Bot, Bot.id == ConversationParticipant.bot_id)
             .where(
                 ConversationParticipant.conversation_id == room.id,
                 ConversationParticipant.bot_id != bot.id,
+                Bot.user_id == user.id,
             )
             .order_by(
                 ConversationParticipant.position.asc(),
@@ -238,7 +250,7 @@ async def delete_bot(
             )
         )
         remaining = list(rem_res.scalars().all())
-        room.coordinator_bot_id = remaining[0] if len(remaining) >= 2 else None
+        room.coordinator_bot_id = remaining[0] if remaining else None
         room.updated_at = utcnow()
 
     await db.delete(bot)

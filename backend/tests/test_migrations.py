@@ -30,7 +30,11 @@ EXPECTED_M4_TABLES = {
     "conversation_participants",
     "bot_delegations",
 }
-EXPECTED_TABLES = EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M4_TABLES
+EXPECTED_M5_TABLES = {
+    "workflows",
+    "management_audit",
+}
+EXPECTED_TABLES = EXPECTED_M1_TABLES | EXPECTED_M2_TABLES | EXPECTED_M4_TABLES | EXPECTED_M5_TABLES
 
 
 def _alembic_config(db_url: str) -> Config:
@@ -84,8 +88,18 @@ def test_alembic_upgrade_and_downgrade_sqlite(tmp_path: Path, monkeypatch):
         "coordinator_bot_id",
         "max_bot_turns",
     }.issubset(conv_cols)
+    assert "workflow_max_turns" in conv_cols
     msg_cols = {c["name"] for c in inspector.get_columns("messages")}
-    assert {"sender_bot_id", "sender_bot_name"}.issubset(msg_cols)
+    assert {
+        "sender_bot_id",
+        "sender_bot_name",
+        "team_role",
+        "workflow_id",
+        "workflow_step_index",
+        "workflow_step_title",
+    }.issubset(msg_cols)
+    wf_indexes = {idx["name"] for idx in inspector.get_indexes("workflows")}
+    assert "uq_workflows_room_default" in wf_indexes
     app_cols = {c["name"] for c in inspector.get_columns("tool_approvals")}
     assert {"bot_id", "bot_name"}.issubset(app_cols)
 
@@ -166,6 +180,9 @@ def test_alembic_postgres_sql_offline_render(capsys, monkeypatch):
         "ck_bot_delegations_valid_depth",
         "ck_bot_delegations_valid_mode",
         "ck_bot_delegations_valid_status",
+        "ck_conversations_valid_workflow_max_turns",
+        "ck_messages_valid_team_role",
+        "ck_management_audit_valid_target_type",
     ):
         assert expected_ck in sql
 
@@ -206,3 +223,127 @@ def test_alembic_postgres_0004_downgrade_constraint_names_match_upgrade(capsys, 
     assert dropped == added, f"dropped={sorted(dropped)} added={sorted(added)}"
     assert "ck_conversations_ck_" not in down_sql
     assert not re.search(r"ck_[a-z_]+_ck_", down_sql)
+
+
+def test_alembic_postgres_0005_downgrade_constraint_names_match_upgrade(capsys, monkeypatch):
+    """M5 regression: PG downgrade of 0005 drops the exact constraint names 0005 created."""
+    from app.core.config import get_settings
+
+    pg_url = "postgresql+asyncpg://anybot:ci@localhost:5432/anybot"
+    settings = get_settings()
+    monkeypatch.setattr(settings, "database_url", pg_url)
+    cfg = _alembic_config(pg_url)
+
+    command.upgrade(cfg, "0004_m4_multibot:0005_m5_teams_workflows", sql=True)
+    up_sql = capsys.readouterr().out
+    command.downgrade(cfg, "0005_m5_teams_workflows:0004_m4_multibot", sql=True)
+    down_sql = capsys.readouterr().out
+
+    assert not re.search(r"ck_[a-z_]+_ck_", up_sql)
+    assert not re.search(r"ck_[a-z_]+_ck_", down_sql)
+    assert "ck_conversations_valid_workflow_max_turns" in up_sql
+    assert "ck_messages_valid_team_role" in up_sql
+    assert "ck_management_audit_valid_target_type" in up_sql
+    assert "DROP CONSTRAINT ck_conversations_valid_workflow_max_turns" in down_sql
+    assert "DROP CONSTRAINT ck_messages_valid_team_role" in down_sql
+    assert "DROP CONSTRAINT ck_conversations_valid_routing_mode" in down_sql
+    assert (
+        "UPDATE conversations SET routing_mode = 'coordinator' WHERE routing_mode = 'leader'"
+        in down_sql
+    )
+
+
+def test_alembic_0005_data_migration_restores_default_bot_and_leader(tmp_path: Path, monkeypatch):
+    """0005 restores missing default bot, migrates rooms to leader, and downgrades cleanly."""
+    import uuid
+
+    db_path = tmp_path / "m5_data_mig.db"
+    sync_url = f"sqlite:///{db_path}"
+    async_url = f"sqlite+aiosqlite:///{db_path}"
+
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "database_url", async_url)
+    cfg = _alembic_config(async_url)
+
+    command.upgrade(cfg, "0004_m4_multibot")
+    engine = create_engine(sync_url)
+    ua = uuid.uuid4().hex
+    ub = uuid.uuid4().hex
+    bot_a_def = uuid.uuid4().hex
+    bot_b_1 = uuid.uuid4().hex
+    bot_b_2 = uuid.uuid4().hex
+    room_b = uuid.uuid4().hex
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO users (id, email, username, password_hash, role) "
+            "VALUES (?, 'ua@t.com', 'ua', 'h', 'user')",
+            (ua,),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO users (id, email, username, password_hash, role) "
+            "VALUES (?, 'ub@t.com', 'ub', 'h', 'user')",
+            (ub,),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO bots (id, user_id, name, is_default) VALUES (?, ?, 'MyDefault', 1)",
+            (bot_a_def, ua),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO bots (id, user_id, name, is_default) VALUES (?, ?, 'FirstBot', 0)",
+            (bot_b_1, ub),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO bots (id, user_id, name, is_default) VALUES (?, ?, 'SecondBot', 0)",
+            (bot_b_2, ub),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO conversations (id, user_id, title, kind, routing_mode, "
+            "coordinator_bot_id) "
+            "VALUES (?, ?, 'Legacy Room', 'room', 'round_robin', NULL)",
+            (room_b, ub),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO conversation_participants (id, conversation_id, bot_id, position) "
+            "VALUES (?, ?, ?, 0)",
+            (uuid.uuid4().hex, room_b, bot_b_1),
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO conversation_participants (id, conversation_id, bot_id, position) "
+            "VALUES (?, ?, ?, 1)",
+            (uuid.uuid4().hex, room_b, bot_b_2),
+        )
+
+    command.upgrade(cfg, "head")
+    with engine.connect() as conn:
+        ua_defs = conn.exec_driver_sql(
+            "SELECT name FROM bots WHERE user_id = ? AND is_default = 1", (ua,)
+        ).fetchall()
+        ub_defs = conn.exec_driver_sql(
+            "SELECT name FROM bots WHERE user_id = ? AND is_default = 1", (ub,)
+        ).fetchall()
+        assert ua_defs == [("MyDefault",)]
+        assert ub_defs == [("AnyBot",)]
+        room_row = conn.exec_driver_sql(
+            "SELECT routing_mode, coordinator_bot_id, workflow_max_turns "
+            "FROM conversations WHERE id = ?",
+            (room_b,),
+        ).fetchone()
+        assert room_row == ("leader", bot_b_1, 20)
+
+    command.downgrade(cfg, "0004_m4_multibot")
+    with engine.connect() as conn:
+        mode = conn.exec_driver_sql(
+            "SELECT routing_mode FROM conversations WHERE id = ?", (room_b,)
+        ).scalar_one()
+        assert mode == "coordinator"
+
+    command.upgrade(cfg, "head")
+    with engine.connect() as conn:
+        mode2 = conn.exec_driver_sql(
+            "SELECT routing_mode FROM conversations WHERE id = ?", (room_b,)
+        ).scalar_one()
+        assert mode2 == "leader"
+    engine.dispose()
