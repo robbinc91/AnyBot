@@ -2425,48 +2425,11 @@ async def attach_room_stream(
             trigger = str(user_msg_id)
         return trigger
 
-    replay_room = (
-        await db.execute(select(Conversation).where(Conversation.id == room_id))
-    ).scalar_one_or_none()
-    replay_max_turns = replay_room.workflow_max_turns if replay_room is not None else 20
-    sender_ids = {m.sender_bot_id for m in msgs if m.sender_bot_id is not None}
-    avatar_by_bot: dict[uuid.UUID, str | None] = {}
-    if sender_ids:
-        for bid, avatar in (
-            await db.execute(select(Bot.id, Bot.avatar_icon).where(Bot.id.in_(sender_ids)))
-        ).all():
-            avatar_by_bot[bid] = avatar
-    turn_no_by_msg: dict[uuid.UUID, int] = {}
-    counters: dict[str | None, int] = {}
-    for m in msgs:
-        trig = _triggering_user_message_id(m.seq)
-        counters[trig] = counters.get(trig, 0) + 1
-        turn_no_by_msg[m.id] = counters[trig]
-
     async def _replay_db():
         seq_i = cursor
         for msg in msgs:
             bot_id_str = str(msg.sender_bot_id) if msg.sender_bot_id else None
             bot_name_val = msg.sender_bot_name
-            seq_i += 1
-            yield format_sse_event(
-                "turn_start",
-                {
-                    "room_id": str(room_id),
-                    "bot_id": bot_id_str,
-                    "bot_name": bot_name_val,
-                    "avatar_icon": avatar_by_bot.get(msg.sender_bot_id)
-                    if msg.sender_bot_id
-                    else None,
-                    "turn_index": turn_no_by_msg[msg.id],
-                    "max_turns": replay_max_turns,
-                    "team_role": msg.team_role,
-                    "workflow_id": str(msg.workflow_id) if msg.workflow_id else None,
-                    "workflow_step_index": msg.workflow_step_index,
-                    "workflow_step_title": msg.workflow_step_title,
-                },
-                event_id=seq_i,
-            )
             team_meta = {
                 "team_role": msg.team_role,
                 "workflow_id": str(msg.workflow_id) if msg.workflow_id else None,

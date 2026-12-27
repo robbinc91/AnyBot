@@ -744,14 +744,6 @@ async def _handle_list_workflows(ctx: ToolContext, args: dict[str, Any]) -> Tool
 APPROVAL_FLAGS_KEY = "_mgmt_approval_flags"
 
 
-def _coerce_flag(value: Any) -> bool:
-    """Mirror pydantic lax bool coercion so approval sees what will be stored."""
-    try:
-        return bool(EnabledTools.model_validate({"shell": value}).shell)
-    except Exception:  # noqa: BLE001
-        return bool(value)
-
-
 def _normalized_mcp_ids(value: Any) -> set[str] | None:
     if value is None:
         return set()
@@ -1075,18 +1067,14 @@ async def _pre_validate_update_bot(
         if "enabled_tools" in fields and payload.enabled_tools is not None:
             patch_fields = payload.enabled_tools.model_fields_set
             if "shell" in patch_fields:
-                shell_enabled = bool(payload.enabled_tools.shell) and not bool(
-                    existing.get("shell")
-                )
+                shell_enabled = bool(payload.enabled_tools.shell)
             if "mcp_server_ids" in patch_fields:
                 prev = _normalized_mcp_ids(existing.get("mcp_server_ids")) or set()
                 new_ids = {str(x) for x in payload.enabled_tools.mcp_server_ids}
                 mcp_added = bool(new_ids - prev)
-        auto_all = (
-            "execution_policy" in fields
-            and payload.execution_policy == "auto_all"
-            and target.execution_policy != "auto_all"
-        )
+        # Force approval whenever the payload sets shell/auto_all, even if the target
+        # already has it: the user may turn it off between approval check and execution.
+        auto_all = "execution_policy" in fields and payload.execution_policy == "auto_all"
         ctx.extra[APPROVAL_FLAGS_KEY] = {
             "shell": shell_enabled,
             "auto_all": auto_all,

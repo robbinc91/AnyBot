@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.rate_limit import get_redis_client
@@ -211,13 +212,8 @@ async def test_turn_start_restores_m4_fields_and_one_based_index(client: AsyncCl
 
     await redis.delete(room_events_redis_key(uuid.UUID(room["id"])))
     db_replay = await client.get(f"/api/v1/rooms/{room['id']}/stream", headers=hdr)
-    db_turns = [d for _, e, d in _parse_sse(db_replay.text) if e == "turn_start"]
-    assert [t["turn_index"] for t in db_turns] == [1, 2, 3]
-    for t in db_turns:
-        assert t["room_id"] == room["id"]
-        assert t["max_turns"] == 7
-        assert "avatar_icon" in t
-    assert db_turns[0]["avatar_icon"] == "🧭"
+    # M4 deliberately emits no turn_start in the DB fallback replay.
+    assert not any(e == "turn_start" for _, e, _ in _parse_sse(db_replay.text))
 
 
 async def _leader_default_room(client: AsyncClient) -> tuple[dict, str, dict, dict, dict]:
@@ -440,3 +436,103 @@ async def test_parallel_siblings_do_not_see_each_others_output(client: AsyncClie
     assert r.status_code == 200
     assert slow_saw
     assert all("FAST_SECRET_OUTPUT" not in blob for blob in slow_saw)
+
+
+async def test_update_bot_forces_approval_even_if_target_already_privileged(client: AsyncClient):
+    """Cleanup #2: setting shell=true / auto_all always asks, even if the target already has it."""
+    hdr, _, prov_id, default_bot = await _setup_user_with_provider(client)
+    await client.patch(
+        f"/api/v1/bots/{default_bot['id']}", headers=hdr, json={"execution_policy": "auto_all"}
+    )
+    priv = await _bot(
+        client,
+        hdr,
+        prov_id,
+        "Priv",
+        enabled_tools={"shell": True},
+        execution_policy="auto_all",
+    )
+    conv = (
+        await client.post("/api/v1/conversations", headers=hdr, json={"bot_id": default_bot["id"]})
+    ).json()
+
+    async def run_call(args: dict[str, Any]) -> bool:
+        step = 0
+
+        def llm(body: dict[str, Any]) -> bytes:
+            nonlocal step
+            step += 1
+            if step == 1:
+                return _openai_tool_call_sse("rv2", "update_bot", args)
+            return _openai_text_sse("ok")
+
+        set_transport_override(_make_mock_llm(llm))
+        task = asyncio.create_task(
+            client.post(
+                f"/api/v1/conversations/{conv['id']}/messages",
+                headers=hdr,
+                json={"content": "update"},
+            )
+        )
+        asked = False
+        for _ in range(60):
+            rows = await _pending_approvals(client, hdr)
+            if rows:
+                asked = True
+                await client.post(f"/api/v1/approvals/{rows[0]['id']}/approve", headers=hdr)
+                break
+            if task.done():
+                break
+            await asyncio.sleep(0.03)
+        await task
+        return asked
+
+    assert await run_call({"bot": priv["id"], "enabled_tools": {"shell": "yes"}})
+    assert await run_call({"bot": priv["id"], "execution_policy": "auto_all"})
+    # Turning shell off is not a privilege grant and stays automatic under auto_all.
+    assert not await run_call({"bot": priv["id"], "enabled_tools": {"shell": False}})
+
+
+async def test_create_bot_and_audit_commit_together(
+    client: AsyncClient, db_session: AsyncSession, monkeypatch
+):
+    """Cleanup #3: if the create_bot audit write fails, the bot is not persisted."""
+    from sqlalchemy import func, select
+
+    import app.services.management_tools as mt
+    from app.db.models import ManagementAudit
+    from app.services.tools import ToolContext
+
+    hdr, _, _, default_bot = await _setup_user_with_provider(client)
+    conv = (
+        await client.post("/api/v1/conversations", headers=hdr, json={"bot_id": default_bot["id"]})
+    ).json()
+    uid = uuid.UUID(default_bot["user_id"])
+
+    async def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("audit write failed")
+
+    monkeypatch.setattr(mt, "record_management_audit", boom)
+    ctx = ToolContext(
+        db=db_session,
+        settings=get_settings(),
+        user_id=uid,
+        bot_id=uuid.UUID(default_bot["id"]),
+        conversation_id=uuid.UUID(conv["id"]),
+        message_id=uuid.uuid4(),
+        extra={},
+    )
+    raised = False
+    try:
+        await mt._handle_create_bot(ctx, {"name": "GhostBot", "system_prompt": "x"})
+    except RuntimeError:
+        raised = True
+    assert raised
+    await db_session.rollback()
+
+    bots = (await client.get("/api/v1/bots", headers=hdr)).json()
+    assert not any(b["name"] == "GhostBot" for b in bots)
+    n_audit = await db_session.scalar(
+        select(func.count()).select_from(ManagementAudit).where(ManagementAudit.user_id == uid)
+    )
+    assert n_audit == 0
