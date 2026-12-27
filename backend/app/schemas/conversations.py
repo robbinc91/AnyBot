@@ -10,7 +10,8 @@ from app.schemas.files import FileOut
 
 MessageRole = Literal["user", "assistant", "system", "tool"]
 MessageStatus = Literal["pending", "streaming", "complete", "stopped", "error", "awaiting_approval"]
-RoomRoutingMode = Literal["round_robin", "coordinator"]
+RoomRoutingMode = Literal["round_robin", "coordinator", "leader"]
+TeamRole = Literal["leader_plan", "member", "final_answer"]
 DelegationMode = Literal["sync", "async"]
 DelegationStatus = Literal["queued", "running", "completed", "failed", "timed_out", "cancelled"]
 
@@ -71,6 +72,10 @@ class MessageOut(BaseModel):
     seq: int
     sender_bot_id: uuid.UUID | None = None
     sender_bot_name: str | None = None
+    team_role: TeamRole | None = None
+    workflow_id: uuid.UUID | None = None
+    workflow_step_index: int | None = None
+    workflow_step_title: str | None = None
     files: list[FileOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -94,17 +99,21 @@ class RoomCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     bot_ids: list[uuid.UUID] = Field(min_length=2, max_length=10)
     room_instructions: str | None = Field(default=None, max_length=16000)
-    routing_mode: RoomRoutingMode = "round_robin"
+    routing_mode: RoomRoutingMode = "leader"
+    leader_bot_id: uuid.UUID | None = None
     coordinator_bot_id: uuid.UUID | None = None
     max_bot_turns: int = Field(default=5, ge=1, le=10)
+    workflow_max_turns: int = Field(default=20, ge=1, le=50)
 
 
 class RoomUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     room_instructions: str | None = Field(default=None, max_length=16000)
     routing_mode: RoomRoutingMode | None = None
+    leader_bot_id: uuid.UUID | None = None
     coordinator_bot_id: uuid.UUID | None = None
     max_bot_turns: int | None = Field(default=None, ge=1, le=10)
+    workflow_max_turns: int | None = Field(default=None, ge=1, le=50)
     is_archived: bool | None = None
 
 
@@ -120,9 +129,12 @@ class RoomOut(BaseModel):
     title: str
     kind: str = "room"
     room_instructions: str | None = None
-    routing_mode: RoomRoutingMode = "round_robin"
+    routing_mode: RoomRoutingMode = "leader"
+    leader_bot_id: uuid.UUID | None = None
     coordinator_bot_id: uuid.UUID | None = None
     max_bot_turns: int = 5
+    workflow_max_turns: int = 20
+    default_workflow_id: uuid.UUID | None = None
     is_archived: bool = False
     participants: list[RoomParticipantOut] = Field(default_factory=list)
     last_message_at: datetime | None = None

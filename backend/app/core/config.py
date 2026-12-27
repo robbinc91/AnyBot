@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     delegation_max_depth: int = Field(default=3, ge=1, le=20)
     delegation_timeout_seconds: float = Field(default=120.0, gt=0, le=600)
 
+    # Milestone 5: Default bot management & team workflows
+    default_bot_max_creates_per_run: int = Field(default=5, ge=1, le=50)
+    default_bot_max_bots: int = Field(default=50, ge=1, le=500)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

@@ -104,13 +104,14 @@ async def test_bots_crud_duplicate_validation_and_bare_array(client, db_session)
     orig = await client.get(f"/api/v1/bots/{bot_id}", headers=hdr)
     assert orig.json()["name"] == "Coder"
 
-    # Deleting default bot is allowed and does NOT auto-recreate it (§13).
+    # Deleting default bot is blocked in Milestone 5 (AC-14.1, §17.1).
     del_def = await client.delete(f"/api/v1/bots/{default_bot_id}", headers=hdr)
-    assert del_def.status_code == 204
+    assert del_def.status_code == 409
+    assert del_def.json()["code"] == "default_bot_undeletable"
     remaining = (
         (await db_session.execute(select(Bot).where(Bot.is_default.is_(True)))).scalars().all()
     )
-    assert remaining == []
+    assert len(remaining) == 1
 
 
 async def test_bot_delete_archive_default_and_delete_mode(client, db_session):

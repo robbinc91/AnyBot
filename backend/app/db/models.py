@@ -53,7 +53,9 @@ ROUTINE_RUN_STATUSES = ("running", "success", "failed", "skipped")
 MCP_TRANSPORTS = ("streamable-http", "sse", "stdio")
 DELEGATION_MODES = ("sync", "async")
 DELEGATION_STATUSES = ("queued", "running", "completed", "failed", "timed_out", "cancelled")
-ROOM_ROUTING_MODES = ("round_robin", "coordinator")
+ROOM_ROUTING_MODES = ("round_robin", "coordinator", "leader")
+TEAM_ROLES = ("leader_plan", "member", "final_answer")
+AUDIT_TARGET_TYPES = ("bot", "room", "workflow")
 
 
 def _default_enabled_tools() -> dict[str, Any]:
@@ -252,12 +254,16 @@ class Conversation(Base, TimestampMixin):
     __tablename__ = "conversations"
     __table_args__ = (
         CheckConstraint(
-            "routing_mode IN ('round_robin', 'coordinator')",
+            "routing_mode IN ('round_robin', 'coordinator', 'leader')",
             name="valid_routing_mode",
         ),
         CheckConstraint(
             "max_bot_turns >= 1 AND max_bot_turns <= 10",
             name="valid_max_bot_turns",
+        ),
+        CheckConstraint(
+            "workflow_max_turns >= 1 AND workflow_max_turns <= 50",
+            name="valid_workflow_max_turns",
         ),
         Index("ix_conversations_user_id", "user_id"),
         Index("ix_conversations_user_updated_at", "user_id", "updated_at"),
@@ -300,7 +306,7 @@ class Conversation(Base, TimestampMixin):
     )
     room_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     routing_mode: Mapped[str] = mapped_column(
-        Text, nullable=False, default="round_robin", server_default=text("'round_robin'")
+        Text, nullable=False, default="leader", server_default=text("'leader'")
     )
     coordinator_bot_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
@@ -309,6 +315,9 @@ class Conversation(Base, TimestampMixin):
     )
     max_bot_turns: Mapped[int] = mapped_column(
         Integer, nullable=False, default=5, server_default=text("5")
+    )
+    workflow_max_turns: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=20, server_default=text("20")
     )
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -325,6 +334,10 @@ class Message(Base, TimestampMixin):
             "status IN ('pending', 'streaming', 'complete', "
             "'stopped', 'error', 'awaiting_approval')",
             name="valid_status",
+        ),
+        CheckConstraint(
+            "team_role IS NULL OR team_role IN ('leader_plan', 'member', 'final_answer')",
+            name="valid_team_role",
         ),
         Index("ix_messages_user_id", "user_id"),
         Index("ix_messages_conversation_id", "conversation_id"),
@@ -370,6 +383,14 @@ class Message(Base, TimestampMixin):
         nullable=True,
     )
     sender_bot_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    team_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    workflow_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workflows.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    workflow_step_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    workflow_step_title: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
 
 class ConversationParticipant(Base):
@@ -826,3 +847,99 @@ class BotDelegation(Base):
         nullable=False,
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Workflow(Base, TimestampMixin):
+    __tablename__ = "workflows"
+    __table_args__ = (
+        Index("ix_workflows_user_id", "user_id"),
+        Index("ix_workflows_room_id", "room_id"),
+        Index(
+            "uq_workflows_room_default",
+            "room_id",
+            unique=True,
+            postgresql_where=text("is_default IS TRUE"),
+            sqlite_where=text("is_default = 1"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    room_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    rules: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    is_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONType,
+        nullable=False,
+        default=list,
+        server_default=literal_column("'[]'"),
+    )
+
+
+class ManagementAudit(Base):
+    __tablename__ = "management_audit"
+    __table_args__ = (
+        CheckConstraint(
+            "target_type IN ('bot', 'room', 'workflow')",
+            name="valid_target_type",
+        ),
+        Index("ix_management_audit_user_created", "user_id", "created_at"),
+        Index("ix_management_audit_user_action", "user_id", "action"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    actor_bot_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    target_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    before: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+    after: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )

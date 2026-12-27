@@ -40,12 +40,77 @@ def approval_redis_channel(approval_id: uuid.UUID) -> str:
 
 
 DELEGATION_TOOLS = frozenset({"delegate_to_bot", "list_collaborator_bots"})
+LEADER_TOOLS = frozenset({"run_workflow", "assign_to_member", "skip_workflow"})
+MANAGEMENT_READ_TOOLS = frozenset(
+    {"list_bots", "inspect_bot", "list_groups", "inspect_group", "list_workflows"}
+)
+MANAGEMENT_WRITE_TOOLS = frozenset(
+    {
+        "create_bot",
+        "update_bot",
+        "delete_bot",
+        "create_group",
+        "update_group",
+        "add_group_member",
+        "remove_group_member",
+        "set_group_leader",
+        "create_workflow",
+        "update_workflow",
+        "delete_workflow",
+    }
+)
+ALWAYS_APPROVE_MANAGEMENT_TOOLS = frozenset({"delete_bot", "delete_workflow"})
 
 
-def requires_approval(execution_policy: str, tool_name: str) -> bool:
-    """Return True if invoking tool_name under execution_policy requires user approval (§14)."""
-    if tool_name in DELEGATION_TOOLS:
+def _bot_write_forces_approval(
+    tool_name: str,
+    arguments: dict[str, Any] | None,
+    existing_mcp_server_ids: set[str] | None = None,
+) -> bool:
+    """Return True if bot write grants shell, auto_all, or adds new MCP servers (§17.2)."""
+    if tool_name not in ("create_bot", "update_bot") or not isinstance(arguments, dict):
         return False
+    if arguments.get("execution_policy") == "auto_all":
+        return True
+    et = arguments.get("enabled_tools")
+    if isinstance(et, dict):
+        if et.get("shell") is True:
+            return True
+        if "mcp_server_ids" in et and isinstance(et["mcp_server_ids"], list):
+            new_ids = {str(x) for x in et["mcp_server_ids"] if x}
+            if tool_name == "create_bot":
+                if new_ids:
+                    return True
+            else:
+                prev_ids = existing_mcp_server_ids if existing_mcp_server_ids is not None else set()
+                if new_ids - prev_ids:
+                    return True
+    return False
+
+
+def requires_approval(
+    execution_policy: str,
+    tool_name: str,
+    *,
+    arguments: dict[str, Any] | None = None,
+    existing_mcp_server_ids: set[str] | None = None,
+) -> bool:
+    """Return True if tool_name requires user approval under execution_policy (§14, §17.2)."""
+    if (
+        tool_name in DELEGATION_TOOLS
+        or tool_name in LEADER_TOOLS
+        or tool_name in MANAGEMENT_READ_TOOLS
+    ):
+        return False
+    if tool_name in MANAGEMENT_WRITE_TOOLS:
+        if tool_name in ALWAYS_APPROVE_MANAGEMENT_TOOLS:
+            return True
+        if _bot_write_forces_approval(tool_name, arguments, existing_mcp_server_ids):
+            return True
+        if execution_policy == "auto_all":
+            return False
+        # Both safe_reads_auto and approve_every require approval for management writes (§17.2).
+        return True
     is_mcp = tool_name.startswith("mcp__")
     if execution_policy == "auto_all":
         return False

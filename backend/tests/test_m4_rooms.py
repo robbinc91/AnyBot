@@ -300,6 +300,7 @@ async def test_room_crud_invariants_tenant_isolation_and_legacy_conversations(cl
 
 
 async def test_room_routing_mentions_turn_cap_and_partial_error(client: AsyncClient):
+    """M5 leader routing: leader receives message, assigns member, writes answer (AC-14.15)."""
     admin_headers, _, _, alpha, beta, gamma = await _setup_room_fixture(client)
 
     room = (
@@ -314,26 +315,41 @@ async def test_room_routing_mentions_turn_cap_and_partial_error(client: AsyncCli
             },
         )
     ).json()
+    assert room["routing_mode"] == "leader"
+    assert room["leader_bot_id"] == alpha["id"]
+
+    alpha_calls = 0
 
     def llm_handler(body: dict[str, Any]) -> bytes:
+        nonlocal alpha_calls
         sys_txt = " ".join(m["content"] for m in body["messages"] if m["role"] == "system")
+        has_tool_res = any(m["role"] == "tool" for m in body["messages"])
         if "ROLE:ALPHA" in sys_txt:
-            return _openai_text_sse("Alpha here @Beta please respond!")
+            alpha_calls += 1
+            if alpha_calls == 1 and not has_tool_res:
+                assert "Beta" in sys_txt
+                return _openai_tool_call_sse(
+                    "asgn_1", "assign_to_member", {"bot": "Beta", "task": "Give design feedback"}
+                )
+            if alpha_calls == 2:
+                return _openai_text_sse("Assigned to Beta.")
+            return _openai_text_sse("Alpha final answer incorporating Beta.")
         if "ROLE:BETA" in sys_txt:
-            return _openai_text_sse("Beta replying back to @Alpha now.")
-        return _openai_text_sse("Gamma chiming in.")
+            return _openai_text_sse("Beta feedback here.")
+        return _openai_text_sse("Gamma direct answer.")
 
     set_transport_override(_make_mock_llm(llm_handler))
 
     r1 = await client.post(
         f"/api/v1/rooms/{room['id']}/messages",
         headers=admin_headers,
-        json={"content": "Hey @Alpha start discussion"},
+        json={"content": "Hey @Beta start discussion"},
     )
     assert r1.status_code == 200
     evs = _parse_sse(r1.text)
     turns = [data for _, ev, data in evs if ev == "turn_start"]
     assert [t["bot_name"] for t in turns] == ["Alpha", "Beta", "Alpha"]
+    assert [t["team_role"] for t in turns] == ["leader_plan", "member", "final_answer"]
     end_ev = [data for _, ev, data in evs if ev == "room_run_end"][0]
     assert end_ev["turns_executed"] == 3
     assert end_ev["status"] == "completed"
@@ -347,11 +363,12 @@ async def test_room_routing_mentions_turn_cap_and_partial_error(client: AsyncCli
     msgs = (await client.get(f"/api/v1/rooms/{room['id']}/messages", headers=admin_headers)).json()
     assistant_msgs = [m for m in msgs if m["role"] == "assistant"]
     assert [m["sender_bot_name"] for m in assistant_msgs] == ["Alpha", "Beta", "Alpha"]
+    assert [m["team_role"] for m in assistant_msgs] == ["leader_plan", "member", "final_answer"]
 
     await client.patch(
         f"/api/v1/rooms/{room['id']}",
         headers=admin_headers,
-        json={"routing_mode": "coordinator", "coordinator_bot_id": gamma["id"]},
+        json={"leader_bot_id": gamma["id"]},
     )
     r2 = await client.post(
         f"/api/v1/rooms/{room['id']}/messages",
@@ -360,29 +377,36 @@ async def test_room_routing_mentions_turn_cap_and_partial_error(client: AsyncCli
     )
     evs2 = _parse_sse(r2.text)
     assert [d["bot_name"] for _, e, d in evs2 if e == "turn_start"] == ["Backend Engineer"]
+    assert any(e == "team_role_update" and d["team_role"] == "final_answer" for _, e, d in evs2)
 
-    await client.patch(
-        f"/api/v1/rooms/{room['id']}",
-        headers=admin_headers,
-        json={"routing_mode": "round_robin", "max_bot_turns": 2},
-    )
+    # Partial error: leader assigns Alpha, Alpha errors, leader reports failure in final_answer.
+    gamma_step = 0
 
-    def partial_err_handler(body: dict[str, Any]) -> Any:
+    def partial_err_handler(body: dict[str, Any]) -> bytes | httpx.Response:
+        nonlocal gamma_step
         sys_txt = " ".join(m["content"] for m in body["messages"] if m["role"] == "system")
+        has_tool_res = any(m["role"] == "tool" for m in body["messages"])
         if "ROLE:ALPHA" in sys_txt:
             return httpx.Response(500, json={"error": {"message": "boom"}})
-        return _openai_text_sse("Beta survived.")
+        gamma_step += 1
+        if gamma_step == 1 and not has_tool_res:
+            return _openai_tool_call_sse(
+                "asgn_err", "assign_to_member", {"bot": "Alpha", "task": "Try this"}
+            )
+        if gamma_step == 2:
+            return _openai_text_sse("Delegating to Alpha.")
+        return _openai_text_sse("Alpha failed, reporting back.")
 
     set_transport_override(_make_mock_llm(partial_err_handler))
     r3 = await client.post(
         f"/api/v1/rooms/{room['id']}/messages",
         headers=admin_headers,
-        json={"content": "Trigger round robin"},
+        json={"content": "Trigger partial error"},
     )
     evs3 = _parse_sse(r3.text)
     end3 = [d for _, e, d in evs3 if e == "room_run_end"][0]
     assert end3["status"] == "partial_error"
-    assert end3["turns_executed"] == 2
+    assert end3["turns_executed"] == 3
 
 
 async def test_room_stop_concurrency_409_and_reattach(client: AsyncClient):
@@ -475,11 +499,13 @@ async def test_room_files_and_bot_attributed_tool_approval(client: AsyncClient):
     assert up.status_code == 201
     file_id = up.json()["id"]
 
+    alpha_step = 0
     beta_step = 0
 
     def llm_handler(body: dict[str, Any]) -> bytes:
-        nonlocal beta_step
+        nonlocal alpha_step, beta_step
         sys_txt = " ".join(m["content"] for m in body["messages"] if m["role"] == "system")
+        has_tool_res = any(m["role"] == "tool" for m in body["messages"])
         joined = json.dumps(body["messages"])
         assert "Secret project note XYZ" in joined
         if "ROLE:BETA" in sys_txt:
@@ -487,7 +513,14 @@ async def test_room_files_and_bot_attributed_tool_approval(client: AsyncClient):
             if beta_step == 1:
                 return _openai_tool_call_sse("rsh_1", "shell_exec", {"command": "echo room-ok"})
             return _openai_text_sse("Beta finished tool call.")
-        return _openai_text_sse("Alpha read the file.")
+        alpha_step += 1
+        if alpha_step == 1 and not has_tool_res:
+            return _openai_tool_call_sse(
+                "asgn_b", "assign_to_member", {"bot": "Beta", "task": "Run shell command"}
+            )
+        if alpha_step == 2:
+            return _openai_text_sse("Alpha assigned Beta.")
+        return _openai_text_sse("Alpha final answer.")
 
     set_transport_override(_make_mock_llm(llm_handler))
 
@@ -564,7 +597,7 @@ async def test_room_message_start_carries_persisted_user_message_id(client: Asyn
             assert start["user_message_id"] != start["message_id"]
             assert start["message_id"] in assistant_ids
 
-    # Initial user message: round robin runs two bot turns (initial + follow-up).
+    # Initial user message: leader replies directly (1 turn relabeled final_answer).
     r1 = await client.post(
         f"/api/v1/rooms/{room['id']}/messages",
         headers=admin_headers,
@@ -574,7 +607,7 @@ async def test_room_message_start_carries_persisted_user_message_id(client: Asyn
     await wait_for_all_room_runs()
     users, assistants = await _persisted_ids()
     assert len(users) == 1
-    _assert_starts(_parse_sse(r1.text), users[0], assistants, min_starts=2)
+    _assert_starts(_parse_sse(r1.text), users[0], assistants, min_starts=1)
 
     # Second user message in the same room must reference the new user message only.
     r2 = await client.post(

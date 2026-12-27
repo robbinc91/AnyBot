@@ -446,6 +446,7 @@ async def _run_streaming_task(
     approval_conversation_id: uuid.UUID | None = None,
     approval_message_id: uuid.UUID | None = None,
     manage_registry: bool = True,
+    extra_tool_context: dict[str, Any] | None = None,
 ) -> None:
     """Background task running the bounded agent tool loop and persisting results independently."""
     watcher = asyncio.create_task(_watch_redis_cancel(stream, settings))
@@ -462,6 +463,8 @@ async def _run_streaming_task(
     openai_tools = [s.to_openai_tool() for s in (enabled_tool_specs or [])] or None
     loop_messages = list(chat_request.messages)
     persisted_tool_calls: list[dict[str, Any]] = []
+    shared_extra: dict[str, Any] = extra_tool_context if extra_tool_context is not None else {}
+    shared_extra.setdefault("delegation_timer", stream.delegation_timer)
     max_iterations = max(1, settings.max_tool_iterations)
 
     try:
@@ -651,9 +654,58 @@ async def _run_streaming_task(
                         error=f"Tool '{tc.name}' is not enabled or does not exist.",
                     )
                 else:
-                    need_approval = requires_approval(execution_policy, tc.name)
-                    approved = True
-                    if need_approval:
+                    pre_err: ToolExecutionOutput | None = None
+                    shared_extra.pop("_existing_mcp_server_ids", None)
+                    if spec.pre_validate is not None:
+                        try:
+                            async with factory() as pre_db:
+                                pre_ctx = ToolContext(
+                                    db=pre_db,
+                                    settings=settings,
+                                    user_id=stream.user_id,
+                                    bot_id=bot_id,
+                                    conversation_id=stream.conversation_id,
+                                    message_id=stream.message_id,
+                                    headless_routine=headless_routine,
+                                    headless_delegation=headless_delegation,
+                                    delegation_chain=delegation_chain
+                                    or ((bot_id,) if bot_id is not None else ()),
+                                    delegation_depth=delegation_depth,
+                                    parent_stream=(
+                                        parent_stream if parent_stream is not None else stream
+                                    ),
+                                    approval_conversation_id=(
+                                        approval_conversation_id or stream.conversation_id
+                                    ),
+                                    approval_message_id=(approval_message_id or stream.message_id),
+                                    cancel_event=stream.cancel_event,
+                                    extra=shared_extra,
+                                )
+                                pre_err = await spec.pre_validate(pre_ctx, tc_args)
+                        except Exception as pre_exc:  # noqa: BLE001
+                            logger.warning(
+                                "Tool '%s' pre-validation failed: %s",
+                                tc.name,
+                                type(pre_exc).__name__,
+                            )
+                            pre_err = ToolExecutionOutput(
+                                status="error",
+                                output=None,
+                                error=f"Tool validation failed: {type(pre_exc).__name__}.",
+                            )
+                    existing_mcp = shared_extra.pop("_existing_mcp_server_ids", None)
+                    if pre_err is not None:
+                        approved = False
+                        tool_output = pre_err
+                    else:
+                        need_approval = requires_approval(
+                            execution_policy,
+                            tc.name,
+                            arguments=tc_args,
+                            existing_mcp_server_ids=existing_mcp,
+                        )
+                        approved = True
+                    if pre_err is None and need_approval:
                         if headless_routine or headless_delegation:
                             approved = False
                             reason_code = (
@@ -795,7 +847,7 @@ async def _run_streaming_task(
                                     ),
                                     approval_message_id=(approval_message_id or stream.message_id),
                                     cancel_event=stream.cancel_event,
-                                    extra={"delegation_timer": stream.delegation_timer},
+                                    extra=shared_extra,
                                 )
                                 tool_output = await spec.handler(ctx, tc_args)
                         except Exception as exc:  # noqa: BLE001 - isolate tool errors from loop
@@ -1176,6 +1228,25 @@ async def start_chat_stream(
     )
     if mcp_tool_specs:
         enabled_tool_specs = [*enabled_tool_specs, *mcp_tool_specs]
+    if bot is not None and bot.is_default:
+        from app.services.management_tools import (
+            build_default_bot_system_prompt_section,
+            get_management_tools_for_bot,
+        )
+
+        enabled_tool_specs = [*enabled_tool_specs, *get_management_tools_for_bot(bot)]
+        default_section = await build_default_bot_system_prompt_section(db, user_id=user.id)
+        if (
+            chat_messages
+            and chat_messages[0].role == "system"
+            and isinstance(chat_messages[0].content, str)
+        ):
+            chat_messages[0] = ChatMessage(
+                role="system",
+                content=f"{chat_messages[0].content}\n\n{default_section}",
+            )
+        else:
+            chat_messages.insert(0, ChatMessage(role="system", content=default_section))
     execution_policy = bot.execution_policy if bot is not None else "safe_reads_auto"
 
     # Auto-inject relevant memories when enabled on the bot (AC-7.3, §14 ruling #6).
