@@ -1,0 +1,75 @@
+# QA override for Milestone 5 live full-stack verification.
+# Usage:
+#   sudo -n docker compose -p anybot-qa-m5 --env-file /tmp/anybot-qa-m5.env \
+#     -f docker-compose.yml -f qa/docker-compose.m5.yml up -d --build
+services:
+  workspaces-init:
+    image: anybot-workspaces-init:qa-m5
+
+  backend:
+    image: anybot-backend:qa-m5
+    env_file: []
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY}
+      PUBLIC_URL: http://localhost:${HTTP_PORT:-18085}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-anybot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-anybot}
+      REDIS_URL: redis://redis:6379/0
+      UPLOADS_DIR: /data/uploads
+      WORKSPACES_DIR: /data/workspaces
+      SANDBOX_WORKSPACES_VOLUME: anybot_qa_m5_workspaces
+      SANDBOX_IMAGE: anybot-sandbox:latest
+      DOCKER_HOST: tcp://docker-proxy:2375
+      SEARXNG_URL: http://mock-web:18998
+      SEARCH_PROVIDER: searxng
+      MCP_ALLOW_PRIVATE_URLS: "true"
+      MCP_TIMEOUT_SECONDS: "4"
+      SCHEDULER_ENABLED: "false"
+      AUTH_RATE_LIMIT_ATTEMPTS: "200"
+      AUTH_RATE_LIMIT_WINDOW_SECONDS: "60"
+      DELEGATION_MAX_DEPTH: ${DELEGATION_MAX_DEPTH:-3}
+      DELEGATION_TIMEOUT_SECONDS: ${DELEGATION_TIMEOUT_SECONDS:-120}
+      DEFAULT_BOT_MAX_CREATES_PER_RUN: ${DEFAULT_BOT_MAX_CREATES_PER_RUN:-5}
+      DEFAULT_BOT_MAX_BOTS: ${DEFAULT_BOT_MAX_BOTS:-50}
+
+  nginx:
+    image: anybot-nginx:qa-m5
+
+  mock-llm:
+    image: python:3.12-slim-bookworm
+    command: ["python", "/qa/m4_server.py"]
+    volumes:
+      - ./qa/mock_llm:/qa:ro
+    expose:
+      - "18999"
+    ports:
+      - "127.0.0.1:${MOCK_LLM_PORT:-18995}:18999"
+    networks: [anybot]
+
+  mock-web:
+    image: python:3.12-slim-bookworm
+    command: ["python", "/qa/server.py"]
+    volumes:
+      - ./qa/mock_web:/qa:ro
+    expose:
+      - "18998"
+    ports:
+      - "127.0.0.1:${MOCK_WEB_PORT:-18994}:18998"
+    networks: [anybot]
+
+  mock-mcp:
+    image: python:3.12-slim-bookworm
+    command: ["python", "/qa/server.py"]
+    environment:
+      MCP_EXPECTED_TOKEN: mcp-test-TOKEN-7788
+    volumes:
+      - ./qa/mock_mcp:/qa:ro
+    expose:
+      - "18997"
+    ports:
+      - "127.0.0.1:${MOCK_MCP_PORT:-18993}:18997"
+    networks: [anybot]
+
+volumes:
+  workspaces:
+    name: anybot_qa_m5_workspaces

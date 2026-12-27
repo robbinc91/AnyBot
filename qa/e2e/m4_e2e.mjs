@@ -180,8 +180,16 @@ async function main() {
     let roomId = ''
     await test('03. Create Group Room, @mention autocomplete & multi-bot replies', async () => {
       await resetMock()
-      await setMockRule({ system_match: 'SYS_E2E_ALPHA', steps: [{ text: 'ALPHA_ROOM_REPLY' }] })
+      await setMockRule({
+        system_match: 'SYS_E2E_ALPHA',
+        has_tool: 'assign_to_member',
+        steps: [
+          { tool_calls: [{ id: 'e2ea1', name: 'assign_to_member', arguments: { bot: be.id, task: 'Please check' } }] },
+          { text: 'ALPHA_ROOM_PLAN' },
+        ],
+      })
       await setMockRule({ system_match: 'SYS_E2E_BE', steps: [{ text: 'BE_ROOM_REPLY' }] })
+      await setMockRule({ system_match: 'SYS_E2E_ALPHA', not_has_tool: 'assign_to_member', steps: [{ text: 'ALPHA_ROOM_FINAL' }] })
       await setMockRule({ system_match: 'SYS_E2E_QA', steps: [{ text: 'QA_ROOM_REPLY' }] })
 
       const roomRes = await apiJson('/rooms', {

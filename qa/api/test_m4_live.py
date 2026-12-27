@@ -408,7 +408,7 @@ def test_05_room_crud_isolation_and_legacy_conversations(stack: dict[str, Any]) 
 
     assert c.delete(f"/api/v1/bots/{b2['id']}", headers=ah).status_code in (200, 204)
     room_one = c.get(f"/api/v1/rooms/{rid}", headers=ah).json()
-    assert len(room_one["participants"]) == 1 and room_one["coordinator_bot_id"] is None
+    assert len(room_one["participants"]) == 1 and room_one["coordinator_bot_id"] == b3["id"]
     assert c.get(f"/api/v1/rooms/{rid}/messages", headers=ah).status_code == 200
     assert c.post(f"/api/v1/rooms/{rid}/messages", headers=ah, json={"content": "hello"}).status_code == 400
 
@@ -417,6 +417,7 @@ def test_05_room_crud_isolation_and_legacy_conversations(stack: dict[str, Any]) 
 
 
 def test_06_room_mentions_routing_turn_cap_and_followups(stack: dict[str, Any]) -> None:
+    """Updated for M5 leader routing (AC-14.11, AC-14.12, AC-14.15)."""
     httpx.post(f"{MOCK_LLM_HOST}/_qa/reset", timeout=5.0)
     c, ah, mk = stack["client"], stack["admin_h"], stack["mk_bot"]
     alpha = mk(ah, "Alpha", system_prompt="SYS_R_ALPHA")
@@ -426,32 +427,46 @@ def test_06_room_mentions_routing_turn_cap_and_followups(stack: dict[str, Any]) 
     _mock_rule({"system_match": "SYS_R_BE", "steps": [{"text": "BE_SAID_HI"}]})
     _mock_rule({"system_match": "SYS_R_QA", "steps": [{"text": "QA_SAID_HI"}]})
 
+    # Legacy routing_mode='round_robin' is accepted and stored as 'leader' with first participant as leader
     room = c.post("/api/v1/rooms", headers=ah, json={"title": "Routing Lab", "bot_ids": [alpha["id"], be["id"], qa["id"]], "routing_mode": "round_robin", "max_bot_turns": 2}).json()
     rid = room["id"]
+    assert room["routing_mode"] == "leader" and room["leader_bot_id"] == alpha["id"]
 
     st, evs, _ = _stream_post(c, f"{API}/rooms/{rid}/messages", ah, {"content": "Everyone check in"})
     assert st == 200
-    assert [e["data"]["bot_name"] for e in evs if e["event"] == "turn_start"] == ["Alpha", "Backend Engineer"]
+    assert [e["data"]["bot_name"] for e in evs if e["event"] == "turn_start"] == ["Alpha"]
     end_ev = [e["data"] for e in evs if e["event"] == "room_run_end"][-1]
-    assert end_ev["turns_executed"] == 2 and end_ev["status"] == "completed"
+    assert end_ev["turns_executed"] == 1 and end_ev["status"] == "completed"
 
+    # Switching leader routes subsequent messages to QA
     assert c.patch(f"/api/v1/rooms/{rid}", headers=ah, json={"routing_mode": "coordinator", "coordinator_bot_id": qa["id"], "max_bot_turns": 5}).status_code == 200
     st, evs, _ = _stream_post(c, f"{API}/rooms/{rid}/messages", ah, {"content": "Status update?"})
     assert st == 200 and [e["data"]["bot_name"] for e in evs if e["event"] == "turn_start"] == ["QA"]
+
+    # @mentions still route to leader (QA), which can involve mentioned members via assign_to_member
+    httpx.post(f"{MOCK_LLM_HOST}/_qa/reset", timeout=5.0)
+    _mock_rule({
+        "system_match": "SYS_R_QA",
+        "has_tool": "assign_to_member",
+        "steps": [
+            {
+                "tool_calls": [
+                    {"id": "m1", "name": "assign_to_member", "arguments": {"bot": be["id"], "task": "Review BE"}},
+                    {"id": "m2", "name": "assign_to_member", "arguments": {"bot": alpha["id"], "task": "Review Alpha"}},
+                ]
+            },
+            {"text": "QA_ASSIGNED_MENTIONS"},
+        ],
+    })
+    _mock_rule({"system_match": "SYS_R_BE", "steps": [{"text": "BE_SAID_HI"}]})
+    _mock_rule({"system_match": "SYS_R_ALPHA", "steps": [{"text": "ALPHA_SAID_HI"}]})
+    _mock_rule({"system_match": "SYS_R_QA", "not_has_tool": "assign_to_member", "steps": [{"text": "QA_FINAL_MENTION_SYNTHESIS"}]})
 
     msg = 'Please review @"Backend Engineer" and @alpha and @Alpha. Ignore bob@QA.com, @Alphabet, and `@QA`.\n```\n@QA should not fire\n```'
     st, evs, _ = _stream_post(c, f"{API}/rooms/{rid}/messages", ah, {"content": msg})
     assert st == 200
     turns = [e["data"]["bot_name"] for e in evs if e["event"] == "turn_start"]
-    assert turns == ["Backend Engineer", "Alpha"], turns
-
-    httpx.post(f"{MOCK_LLM_HOST}/_qa/reset", timeout=5.0)
-    _mock_rule({"system_match": "SYS_R_ALPHA", "steps": [{"text": "Ping @QA please"}]})
-    _mock_rule({"system_match": "SYS_R_QA", "steps": [{"text": "Pong @Alpha please"}]})
-    assert c.patch(f"/api/v1/rooms/{rid}", headers=ah, json={"max_bot_turns": 3}).status_code == 200
-    st, evs, _ = _stream_post(c, f"{API}/rooms/{rid}/messages", ah, {"content": "@Alpha start pingpong"})
-    assert st == 200
-    assert [e["data"]["bot_name"] for e in evs if e["event"] == "turn_start"] == ["Alpha", "QA", "Alpha"]
+    assert turns == ["QA", "Backend Engineer", "Alpha", "QA"], turns
 
     msgs = c.get(f"/api/v1/rooms/{rid}/messages", headers=ah).json()
     bot_msgs = [m for m in msgs if m["role"] == "assistant"]
@@ -507,13 +522,22 @@ def test_07_room_stop_409_conflict_partial_error_and_reattach(stack: dict[str, A
     _mock_rule({"system_match": "SYS_SLOW1", "steps": [{"text": "RECOVERED_ONE"}]})
     _mock_rule({"system_match": "SYS_SLOW2", "steps": [{"text": "RECOVERED_TWO"}]})
     st2, evs2, _ = _stream_post(c, f"{API}/rooms/{rid}/messages", ah, {"content": "AFTER_STOP"})
-    assert st2 == 200 and [e["data"]["bot_name"] for e in evs2 if e["event"] == "turn_start"] == ["SlowOne", "SlowTwo"]
+    assert st2 == 200 and [e["data"]["bot_name"] for e in evs2 if e["event"] == "turn_start"] == ["SlowOne"]
     end_ev2 = [e["data"] for e in evs2 if e["event"] == "room_run_end"][-1]
     assert end_ev2["status"] == "completed" and end_ev2["stopped"] is False
 
+    # Partial error in leader routing: leader assigns SlowTwo which 500s, then leader still writes final_answer
     httpx.post(f"{MOCK_LLM_HOST}/_qa/reset", timeout=5.0)
-    _mock_rule({"system_match": "SYS_SLOW1", "steps": [{"error_status": 500, "error_message": "Boom1"}]})
-    _mock_rule({"system_match": "SYS_SLOW2", "steps": [{"text": "OK_DESPITE_BOOM"}]})
+    _mock_rule({
+        "system_match": "SYS_SLOW1",
+        "has_tool": "assign_to_member",
+        "steps": [
+            {"tool_calls": [{"id": "pe1", "name": "assign_to_member", "arguments": {"bot": s2["id"], "task": "BOOM_TASK"}}]},
+            {"text": "ASSIGNED_BOOM"},
+        ],
+    })
+    _mock_rule({"system_match": "SYS_SLOW2", "steps": [{"error_status": 500, "error_message": "Boom1"}]})
+    _mock_rule({"system_match": "SYS_SLOW1", "not_has_tool": "assign_to_member", "steps": [{"text": "OK_DESPITE_BOOM"}]})
     st3, evs3, _ = _stream_post(c, f"{API}/rooms/{rid}/messages", ah, {"content": "PARTIAL_ERR"})
     assert st3 == 200 and any(e["event"] == "error" for e in evs3)
     assert [e["data"] for e in evs3 if e["event"] == "room_run_end"][-1]["status"] == "partial_error"
