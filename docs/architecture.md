@@ -928,3 +928,21 @@ Registered only when `bot.is_default` is true and the run is an interactive, use
 ### 17.5 Clients and tests
 - PWA and Flutter: default-bot badge and no delete action; leader badge and leader picker in room create/settings (replace the routing-mode selector); workflow list/editor/delete in room settings; workflow step progress; member contributions labeled with step; `final_answer` highlighted; management-action cards; refresh bot, room and workflow lists on `workspace_changed`.
 - Update M4 tests that assume round-robin or mention-only routing, and any test that deletes the default bot.
+
+### 17.6 Edge-case rulings (test plan §13)
+1. `is_default` sent in a bot create/update request is ignored and never changes the flag.
+2. Management writes are validated before an approval is requested. Invalid targets, including `update_bot`/`delete_bot` on the default bot, and cap violations fail immediately without an approval card. Validation is repeated at execution.
+3. The `delete_bot` tool archives the bot's conversations.
+4. Manual bot creation is uncapped; only default-bot-created bots count toward `DEFAULT_BOT_MAX_BOTS`.
+5. Group membership tools reuse the M4 participant rules and error codes (`already_participant`, `not_found`, `min_participants_required`, `max_participants_exceeded`).
+6. `create_group` requires 2..10 distinct members.
+7. Only successful writes are recorded in `management_audit`. Denied, expired and cancelled approvals stay in `tool_approvals`, and failures stay in the tool-call card.
+8. MCP servers are set through `enabled_tools.mcp_server_ids` on `create_bot` and `update_bot`. Adding any new server always requires approval. Under `auto_all`, removing servers or leaving the list unchanged runs automatically.
+9. `GET /api/v1/management-audit` `limit` defaults to 50 and accepts 1..200; otherwise `422`.
+10. Stop while a management approval is pending cancels the approval, ends the run `stopped`, and changes nothing.
+11. If one member of a parallel step fails, its siblings finish; the step ends `failed` and the remaining steps do not run.
+12. The `DEFAULT_BOT_MAX_BOTS` check and the insert happen under a per-user database lock, so concurrent runs cannot exceed the cap.
+13. `DEFAULT_BOT_MAX_CREATES_PER_RUN` is one counter per user message, shared by every turn that message triggers, including continuations after approval.
+14. When the default bot leads a room, management tools are available only in its `leader_plan` turn.
+15. User-driven REST workflow changes write no `management_audit` row and emit no `workspace_changed`. Other clients see them on their next fetch.
+16. `inspect_bot` returns at most the last 20 messages, each truncated to 1,000 characters.
