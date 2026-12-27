@@ -63,6 +63,7 @@ async def create_bot(
     *,
     payload: BotCreateRequest,
     user: User,
+    commit: bool = True,
 ) -> Bot:
     if payload.provider_id is not None:
         await get_visible_provider(db, provider_id=payload.provider_id, user=user)
@@ -88,8 +89,11 @@ async def create_bot(
         updated_at=now,
     )
     db.add(bot)
-    await db.commit()
-    await db.refresh(bot)
+    if commit:
+        await db.commit()
+        await db.refresh(bot)
+    else:
+        await db.flush()
     return bot
 
 

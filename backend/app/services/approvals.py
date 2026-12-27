@@ -70,14 +70,20 @@ def _bot_write_forces_approval(
     """Return True if bot write grants shell, auto_all, or adds new MCP servers (§17.2)."""
     if tool_name not in ("create_bot", "update_bot") or not isinstance(arguments, dict):
         return False
-    if arguments.get("execution_policy") == "auto_all":
+    policy = arguments.get("execution_policy")
+    if isinstance(policy, str) and policy.strip().lower() == "auto_all":
         return True
     et = arguments.get("enabled_tools")
     if isinstance(et, dict):
-        if et.get("shell") is True:
+        shell_val = et.get("shell")
+        if shell_val is True or (
+            isinstance(shell_val, (str, int, float))
+            and str(shell_val).strip().lower() in {"true", "yes", "on", "y", "t", "1", "1.0"}
+        ):
             return True
-        if "mcp_server_ids" in et and isinstance(et["mcp_server_ids"], list):
-            new_ids = {str(x) for x in et["mcp_server_ids"] if x}
+        raw_mcp = et.get("mcp_server_ids")
+        if "mcp_server_ids" in et and isinstance(raw_mcp, (list, tuple, set)):
+            new_ids = {str(x) for x in raw_mcp if x}
             if tool_name == "create_bot":
                 if new_ids:
                     return True
@@ -94,6 +100,7 @@ def requires_approval(
     *,
     arguments: dict[str, Any] | None = None,
     existing_mcp_server_ids: set[str] | None = None,
+    normalized_approval_flags: dict[str, Any] | None = None,
 ) -> bool:
     """Return True if tool_name requires user approval under execution_policy (§14, §17.2)."""
     if (
@@ -105,7 +112,16 @@ def requires_approval(
     if tool_name in MANAGEMENT_WRITE_TOOLS:
         if tool_name in ALWAYS_APPROVE_MANAGEMENT_TOOLS:
             return True
-        if _bot_write_forces_approval(tool_name, arguments, existing_mcp_server_ids):
+        if isinstance(normalized_approval_flags, dict) and tool_name in (
+            "create_bot",
+            "update_bot",
+        ):
+            # Flags computed from the validated, pydantic-normalized payload (§17.2).
+            if any(
+                bool(normalized_approval_flags.get(k)) for k in ("shell", "auto_all", "mcp_added")
+            ):
+                return True
+        elif _bot_write_forces_approval(tool_name, arguments, existing_mcp_server_ids):
             return True
         if execution_policy == "auto_all":
             return False

@@ -741,6 +741,29 @@ async def _handle_list_workflows(ctx: ToolContext, args: dict[str, Any]) -> Tool
 # ---- Write Tools: Validation & Handlers (§17.2, §17.6) ----------------------
 
 
+APPROVAL_FLAGS_KEY = "_mgmt_approval_flags"
+
+
+def _coerce_flag(value: Any) -> bool:
+    """Mirror pydantic lax bool coercion so approval sees what will be stored."""
+    try:
+        return bool(EnabledTools.model_validate({"shell": value}).shell)
+    except Exception:  # noqa: BLE001
+        return bool(value)
+
+
+def _normalized_mcp_ids(value: Any) -> set[str] | None:
+    if value is None:
+        return set()
+    if isinstance(value, (list, tuple, set)):
+        out: set[str] = set()
+        for x in value:
+            uid = _try_parse_uuid(x)
+            out.add(str(uid) if uid is not None else str(x))
+        return out
+    return None
+
+
 async def _validate_create_bot(
     ctx: ToolContext,
     args: dict[str, Any],
@@ -894,7 +917,14 @@ async def _pre_validate_create_bot(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
     args = strip_null_bytes(args)
-    _, _, _, err = await _validate_create_bot(ctx, args)
+    payload, _, _, err = await _validate_create_bot(ctx, args)
+    if err is None and payload is not None:
+        et = payload.enabled_tools
+        ctx.extra[APPROVAL_FLAGS_KEY] = {
+            "shell": bool(et.shell),
+            "auto_all": payload.execution_policy == "auto_all",
+            "mcp_added": bool(et.mcp_server_ids),
+        }
     return err
 
 
@@ -908,7 +938,7 @@ async def _handle_create_bot(ctx: ToolContext, args: dict[str, Any]) -> ToolExec
             return err  # type: ignore[return-value]
 
         try:
-            bot = await svc_create_bot(ctx.db, payload=payload, user=user)
+            bot = await svc_create_bot(ctx.db, payload=payload, user=user, commit=False)
         except AppError as exc:
             return _err(exc.code, exc.message)
 
@@ -1036,7 +1066,32 @@ async def _pre_validate_update_bot(
     ctx: ToolContext, args: dict[str, Any]
 ) -> ToolExecutionOutput | None:
     args = strip_null_bytes(args)
-    _, _, _, _, err = await _validate_update_bot(ctx, args)
+    target, payload, _, _, err = await _validate_update_bot(ctx, args)
+    if err is None and target is not None and payload is not None:
+        fields = payload.model_fields_set
+        existing = dict(target.enabled_tools or {})
+        shell_enabled = False
+        mcp_added = False
+        if "enabled_tools" in fields and payload.enabled_tools is not None:
+            patch_fields = payload.enabled_tools.model_fields_set
+            if "shell" in patch_fields:
+                shell_enabled = bool(payload.enabled_tools.shell) and not bool(
+                    existing.get("shell")
+                )
+            if "mcp_server_ids" in patch_fields:
+                prev = _normalized_mcp_ids(existing.get("mcp_server_ids")) or set()
+                new_ids = {str(x) for x in payload.enabled_tools.mcp_server_ids}
+                mcp_added = bool(new_ids - prev)
+        auto_all = (
+            "execution_policy" in fields
+            and payload.execution_policy == "auto_all"
+            and target.execution_policy != "auto_all"
+        )
+        ctx.extra[APPROVAL_FLAGS_KEY] = {
+            "shell": shell_enabled,
+            "auto_all": auto_all,
+            "mcp_added": mcp_added,
+        }
     return err
 
 

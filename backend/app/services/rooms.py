@@ -193,6 +193,7 @@ class ActiveRoomRun:
     active_bot_streams: list[ActiveStream] = field(default_factory=list)
     seq_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     shared_tool_extra: dict[str, Any] = field(default_factory=dict)
+    max_turns: int = 20
     finished: bool = False
     task: asyncio.Task[None] | None = None
     _redis_tasks: set[asyncio.Task[None]] = field(default_factory=set)
@@ -770,16 +771,49 @@ def _build_leader_tools(
     participants: list[RoomParticipantOut],
     workflows: list[Workflow],
     include_assign_and_skip: bool = True,
+    room_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
+    fallback_workflow_id: uuid.UUID | None = None,
 ) -> list[ToolSpec]:
     wf_by_id = {w.id: w for w in workflows}
     default_wf = next((w for w in workflows if w.is_default), None)
-    part_by_id = {p.bot_id: p for p in participants}
+
+    async def _current_state() -> tuple[
+        dict[uuid.UUID, Workflow], Workflow | None, list[RoomParticipantOut]
+    ]:
+        """Resolve against current DB state so same-turn management writes are visible."""
+        if room_id is None or user_id is None:
+            return wf_by_id, default_wf, participants
+        factory = get_session_factory()
+        async with factory() as db:
+            fresh = list(
+                (
+                    await db.execute(
+                        select(Workflow)
+                        .where(Workflow.room_id == room_id, Workflow.user_id == user_id)
+                        .order_by(Workflow.is_default.desc(), Workflow.created_at.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            parts_map = await _load_room_participants(db, room_ids=[room_id], user_id=user_id)
+            fresh_parts = parts_map.get(room_id, participants)
+            for w in fresh:
+                db.expunge(w)
+        by_id = {w.id: w for w in fresh}
+        dflt = next((w for w in fresh if w.is_default), None)
+        return by_id, dflt, fresh_parts
 
     async def _handle_run_workflow(_ctx: ToolContext, args: dict[str, Any]) -> ToolExecutionOutput:
+        cur_wf_by_id, cur_default_wf, _cur_parts = await _current_state()
+        if fallback_workflow_id is not None and fallback_workflow_id in cur_wf_by_id:
+            # Resume: an omitted workflow means the workflow that failed, not the default.
+            cur_default_wf = cur_wf_by_id[fallback_workflow_id]
         raw_wf = args.get("workflow")
         target_wf: Workflow | None = None
         if raw_wf is None or (isinstance(raw_wf, str) and not raw_wf.strip()):
-            target_wf = default_wf
+            target_wf = cur_default_wf
             if target_wf is None:
                 return ToolExecutionOutput(
                     status="error",
@@ -790,9 +824,9 @@ def _build_leader_tools(
             ref = str(raw_wf).strip()
             try:
                 uid = uuid.UUID(ref)
-                target_wf = wf_by_id.get(uid)
+                target_wf = cur_wf_by_id.get(uid)
             except ValueError:
-                matches = [w for w in workflows if w.name.lower() == ref.lower()]
+                matches = [w for w in cur_wf_by_id.values() if w.name.lower() == ref.lower()]
                 if len(matches) == 1:
                     target_wf = matches[0]
                 elif len(matches) > 1:
@@ -852,12 +886,14 @@ def _build_leader_tools(
                 output={"code": "invalid_argument"},
                 error="Both 'bot' and 'task' are required.",
             )
+        _w, _d, cur_parts = await _current_state()
+        cur_part_by_id = {p.bot_id: p for p in cur_parts}
         target: RoomParticipantOut | None = None
         try:
             uid = uuid.UUID(raw_bot)
-            target = part_by_id.get(uid)
+            target = cur_part_by_id.get(uid)
         except ValueError:
-            matches = [p for p in participants if p.name.lower() == raw_bot.lower()]
+            matches = [p for p in cur_parts if p.name.lower() == raw_bot.lower()]
             if len(matches) == 1:
                 target = matches[0]
             elif len(matches) > 1:
@@ -1050,6 +1086,7 @@ def _build_final_answer_instructions(
     collected_outputs: list[dict[str, str]],
     failed_step_notice: str | None = None,
     budget_exhausted: bool = False,
+    allow_resume: bool = True,
 ) -> str:
     roster = ", ".join(p.name for p in participants)
     parts = [
@@ -1059,11 +1096,17 @@ def _build_final_answer_instructions(
     if collected_outputs:
         out_lines = [f"[{o['label']}] {o['bot_name']}:\n{o['content']}" for o in collected_outputs]
         parts.append("Team member outputs:\n" + "\n\n".join(out_lines))
-    if failed_step_notice:
+    if failed_step_notice and allow_resume:
         parts.append(
             f"FAILURE NOTICE: {failed_step_notice}\n"
             "You may call run_workflow(start_step=...) once to resume from a step, "
             "or directly write the final answer reporting the outcome to the user."
+        )
+    elif failed_step_notice:
+        parts.append(
+            f"FAILURE NOTICE: {failed_step_notice}\n"
+            "The one allowed resume has already been used. Write the final answer "
+            "reporting the outcome to the user."
         )
     elif budget_exhausted:
         parts.append(
@@ -1097,6 +1140,7 @@ async def _execute_single_bot_turn(
     extra_tools: list[ToolSpec] | None = None,
     allow_management_tools: bool = False,
     is_workflow_member: bool = False,
+    history_max_seq: int | None = None,
 ) -> _TurnOutcome:
     factory = get_session_factory()
     wf_id_str = str(workflow_id) if workflow_id is not None else None
@@ -1165,9 +1209,12 @@ async def _execute_single_bot_turn(
         run.emit(
             "turn_start",
             {
+                "room_id": str(run.room_id),
                 "bot_id": str(bot.id),
                 "bot_name": bot.name,
-                "turn_index": turn_index,
+                "avatar_icon": bot.avatar_icon,
+                "turn_index": turn_index + 1,
+                "max_turns": run.max_turns,
                 **team_meta,
             },
         )
@@ -1278,14 +1325,16 @@ async def _execute_single_bot_turn(
                 error=err_msg,
             )
 
+        hist_filters = [
+            Message.conversation_id == room.id,
+            Message.user_id == user.id,
+            Message.seq < assistant_msg.seq,
+        ]
+        if history_max_seq is not None:
+            # Parallel siblings share the history as it was before the step started.
+            hist_filters.append(Message.seq <= history_max_seq)
         hist_res = await db.execute(
-            select(Message)
-            .where(
-                Message.conversation_id == room.id,
-                Message.user_id == user.id,
-                Message.seq < assistant_msg.seq,
-            )
-            .order_by(Message.seq.asc())
+            select(Message).where(*hist_filters).order_by(Message.seq.asc())
         )
         history = list(hist_res.scalars().all())
         msg_ids = [m.id for m in history]
@@ -1521,6 +1570,8 @@ async def _run_room_orchestrator(
             participants=participants,
             workflows=workflows,
             include_assign_and_skip=True,
+            room_id=run.room_id,
+            user_id=run.user_id,
         )
         leader_prompt = _build_leader_plan_instructions(
             room_instructions=room_instructions,
@@ -1596,11 +1647,13 @@ async def _run_room_orchestrator(
         budget = max(1, min(50, workflow_max_turns))
         budget_exhausted = False
         failed_step_notice: str | None = None
+        failed_workflow_id: uuid.UUID | None = None
 
         async def _execute_workflow(wf: Workflow, start_step: int) -> bool:
             """Execute workflow steps from start_step. Returns True if stopped."""
             nonlocal turns_executed, turns_succeeded, turns_errored
             nonlocal member_turns_used, budget_exhausted, failed_step_notice
+            nonlocal failed_workflow_id
 
             steps = list(wf.steps or [])
             run.emit(
@@ -1702,6 +1755,13 @@ async def _run_room_orchestrator(
 
                     # Snapshot earlier outputs so all parallel siblings get the same inputs (§17.3).
                     snapshot_outputs = list(collected_outputs)
+                    async with factory() as seq_db:
+                        step_start_seq = await seq_db.scalar(
+                            select(func.max(Message.seq)).where(
+                                Message.conversation_id == run.room_id
+                            )
+                        )
+                    step_start_seq = int(step_start_seq or 0)
                     base_turn_idx = turns_executed
                     member_turns_used += len(valid_members)
 
@@ -1733,6 +1793,7 @@ async def _run_room_orchestrator(
                                 workflow_step_title=step_title,
                                 allow_management_tools=False,
                                 is_workflow_member=True,
+                                history_max_seq=step_start_seq,
                             )
                         )
                     # §17.6 #11: if one member fails, its siblings finish.
@@ -1861,6 +1922,7 @@ async def _run_room_orchestrator(
                     return True
 
                 if failed_outcomes:
+                    failed_workflow_id = wf.id
                     first_fail = failed_outcomes[0]
                     failed_step_notice = (
                         f"Workflow '{wf.name}' failed at step {step_idx} ('{step_title}') "
@@ -1974,6 +2036,9 @@ async def _run_room_orchestrator(
                 participants=participants,
                 workflows=workflows,
                 include_assign_and_skip=False,
+                room_id=run.room_id,
+                user_id=run.user_id,
+                fallback_workflow_id=failed_workflow_id,
             )
             closing_prompt = _build_final_answer_instructions(
                 room_instructions=room_instructions,
@@ -2016,7 +2081,8 @@ async def _run_room_orchestrator(
                 if await _is_room_stopped(run):
                     stopped = True
                     return
-                # Now produce the final answer with no resume tools.
+                # Now produce the final answer with no resume tools. The single resume is
+                # used up, so the prompt must not offer another run_workflow call.
                 final_prompt = _build_final_answer_instructions(
                     room_instructions=room_instructions,
                     participants=participants,
@@ -2025,6 +2091,7 @@ async def _run_room_orchestrator(
                     collected_outputs=collected_outputs,
                     failed_step_notice=failed_step_notice,
                     budget_exhausted=budget_exhausted,
+                    allow_resume=False,
                 )
                 final_turn = await _execute_single_bot_turn(
                     run=run,
@@ -2234,6 +2301,7 @@ async def start_room_message_stream(
         room_id=room.id,
         run_id=uuid.uuid4(),
         user_id=user.id,
+        max_turns=room.workflow_max_turns,
         settings=settings,
         user_message_id=user_msg.id,
     )
@@ -2357,11 +2425,48 @@ async def attach_room_stream(
             trigger = str(user_msg_id)
         return trigger
 
+    replay_room = (
+        await db.execute(select(Conversation).where(Conversation.id == room_id))
+    ).scalar_one_or_none()
+    replay_max_turns = replay_room.workflow_max_turns if replay_room is not None else 20
+    sender_ids = {m.sender_bot_id for m in msgs if m.sender_bot_id is not None}
+    avatar_by_bot: dict[uuid.UUID, str | None] = {}
+    if sender_ids:
+        for bid, avatar in (
+            await db.execute(select(Bot.id, Bot.avatar_icon).where(Bot.id.in_(sender_ids)))
+        ).all():
+            avatar_by_bot[bid] = avatar
+    turn_no_by_msg: dict[uuid.UUID, int] = {}
+    counters: dict[str | None, int] = {}
+    for m in msgs:
+        trig = _triggering_user_message_id(m.seq)
+        counters[trig] = counters.get(trig, 0) + 1
+        turn_no_by_msg[m.id] = counters[trig]
+
     async def _replay_db():
         seq_i = cursor
         for msg in msgs:
             bot_id_str = str(msg.sender_bot_id) if msg.sender_bot_id else None
             bot_name_val = msg.sender_bot_name
+            seq_i += 1
+            yield format_sse_event(
+                "turn_start",
+                {
+                    "room_id": str(room_id),
+                    "bot_id": bot_id_str,
+                    "bot_name": bot_name_val,
+                    "avatar_icon": avatar_by_bot.get(msg.sender_bot_id)
+                    if msg.sender_bot_id
+                    else None,
+                    "turn_index": turn_no_by_msg[msg.id],
+                    "max_turns": replay_max_turns,
+                    "team_role": msg.team_role,
+                    "workflow_id": str(msg.workflow_id) if msg.workflow_id else None,
+                    "workflow_step_index": msg.workflow_step_index,
+                    "workflow_step_title": msg.workflow_step_title,
+                },
+                event_id=seq_i,
+            )
             team_meta = {
                 "team_role": msg.team_role,
                 "workflow_id": str(msg.workflow_id) if msg.workflow_id else None,

@@ -638,7 +638,13 @@ async def test_room_message_start_carries_persisted_user_message_id(client: Asyn
     db_evs = _parse_sse(db_replay.text)
     db_starts = [d for _, e, d in db_evs if e == "message_start"]
     assert db_starts
-    assert not any(e == "turn_start" for _, e, _ in db_evs)
+    db_turns = [d for _, e, d in db_evs if e == "turn_start"]
+    assert len(db_turns) == len(db_starts)
+    for turn in db_turns:
+        assert turn["room_id"] == room["id"]
+        assert "avatar_icon" in turn
+        assert turn["turn_index"] >= 1
+        assert turn["max_turns"] >= 1
     user_seq_ids = set(users2)
     for start in db_starts:
         assert start["user_message_id"] in user_seq_ids

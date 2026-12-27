@@ -656,6 +656,7 @@ async def _run_streaming_task(
                 else:
                     pre_err: ToolExecutionOutput | None = None
                     shared_extra.pop("_existing_mcp_server_ids", None)
+                    shared_extra.pop("_mgmt_approval_flags", None)
                     if spec.pre_validate is not None:
                         try:
                             async with factory() as pre_db:
@@ -694,6 +695,7 @@ async def _run_streaming_task(
                                 error=f"Tool validation failed: {type(pre_exc).__name__}.",
                             )
                     existing_mcp = shared_extra.pop("_existing_mcp_server_ids", None)
+                    approval_flags = shared_extra.pop("_mgmt_approval_flags", None)
                     if pre_err is not None:
                         approved = False
                         tool_output = pre_err
@@ -703,6 +705,7 @@ async def _run_streaming_task(
                             tc.name,
                             arguments=tc_args,
                             existing_mcp_server_ids=existing_mcp,
+                            normalized_approval_flags=approval_flags,
                         )
                         approved = True
                     if pre_err is None and need_approval:
