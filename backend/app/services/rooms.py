@@ -1105,8 +1105,7 @@ def _build_final_answer_instructions(
     elif failed_step_notice:
         parts.append(
             f"FAILURE NOTICE: {failed_step_notice}\n"
-            "The one allowed resume has already been used. Write the final answer "
-            "reporting the outcome to the user."
+            "No resume is available. Write the final answer reporting the outcome to the user."
         )
     elif budget_exhausted:
         parts.append(
@@ -2126,6 +2125,7 @@ async def _run_room_orchestrator(
                 collected_outputs=collected_outputs,
                 failed_step_notice=failed_step_notice,
                 budget_exhausted=budget_exhausted,
+                allow_resume=False,
             )
             final_turn = await _execute_single_bot_turn(
                 run=run,
