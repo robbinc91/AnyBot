@@ -946,3 +946,6 @@ Registered only when `bot.is_default` is true and the run is an interactive, use
 14. When the default bot leads a room, management tools are available only in its `leader_plan` turn.
 15. User-driven REST workflow changes write no `management_audit` row and emit no `workspace_changed`. Other clients see them on their next fetch.
 16. `inspect_bot` returns at most the last 20 messages, each truncated to 1,000 characters.
+17. `workflow_step_index`, `step_index` and `run_workflow(start_step)` are 0-based; clients display them as Step N+1.
+18. `team_role_update` is emitted after that message's `message_end`, so a later `message_end` cannot restore `leader_plan`.
+19. Workflow REST writes accept an optional client-generated UUID `id` per step. `description`, `rules` and `instructions` are non-null strings defaulting to `""`.

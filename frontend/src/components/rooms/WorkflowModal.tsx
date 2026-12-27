@@ -21,9 +21,18 @@ export interface WorkflowModalProps {
   onSaved?: (workflow: Workflow) => void
 }
 
+// crypto.randomUUID is unavailable on plain-HTTP LAN origins.
+function newStepId(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
 function createEmptyStep(defaultBotId?: string): WorkflowStep {
   return {
-    id: crypto.randomUUID(),
+    id: newStepId(),
     title: '',
     bot_ids: defaultBotId ? [defaultBotId] : [],
     instructions: '',
@@ -273,6 +282,7 @@ function WorkflowModalForm({
                   <Label htmlFor={`step-title-${index}`}>Step title</Label>
                   <Input
                     id={`step-title-${index}`}
+                    maxLength={120}
                     value={step.title}
                     onChange={(e) => updateStep(index, { title: e.target.value })}
                     placeholder="e.g. Research"
