@@ -637,12 +637,13 @@ def test_07_ac3_bots_crud_duplicate_and_delete_semantics(client: httpx.Client, s
     assert client.delete(f"/api/v1/bots/{dup2_id}?conversations=delete", headers=alice_hdr).status_code == 204
     assert client.get(f"/api/v1/conversations/{c_del_id}", headers=alice_hdr).status_code == 404
 
-    # Deleting default bot is allowed and NOT auto-recreated (§13.2)
+    # M5 AC-14.1: default bot cannot be deleted (409 default_bot_undeletable)
     def_id = state["alice_default_bot_id"]
-    assert client.delete(f"/api/v1/bots/{def_id}", headers=alice_hdr).status_code == 204
+    r_del_def = client.delete(f"/api/v1/bots/{def_id}", headers=alice_hdr)
+    assert r_del_def.status_code == 409, r_del_def.text
+    assert "default_bot_undeletable" in r_del_def.text
     bots_now = client.get("/api/v1/bots", headers=alice_hdr).json()
-    assert all(b["id"] != def_id for b in bots_now)
-    assert all(b["is_default"] is False for b in bots_now)
+    assert any(b["id"] == def_id and b["is_default"] is True for b in bots_now)
 
 
 # ---------------------------------------------------------------------------

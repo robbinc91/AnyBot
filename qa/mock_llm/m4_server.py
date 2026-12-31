@@ -148,21 +148,32 @@ def _match_rule(
     messages: list[dict[str, Any]],
     after_idx: int,
     tool_results: list[dict[str, Any]],
+    tool_names: list[str] | None = None,
 ) -> dict[str, Any] | None:
     turn = _count_assistant_tool_turns(messages, after_idx)
     tool_results_str = json.dumps(tool_results)
+    offered = set(tool_names or [])
     with _lock:
         for rule in _rules:
             sys_needle = rule.get("system_match")
+            not_sys_needle = rule.get("not_system_match")
             msg_needle = rule.get("match")
             tr_needle = rule.get("tool_results_match")
+            has_tool = rule.get("has_tool")
+            not_has_tool = rule.get("not_has_tool")
             # Optional full-conversation substring match
             any_msg_needle = rule.get("any_message_match")
             if sys_needle and sys_needle not in system:
                 continue
+            if not_sys_needle and not_sys_needle in system:
+                continue
             if msg_needle and msg_needle not in prompt:
                 continue
             if tr_needle and tr_needle not in tool_results_str:
+                continue
+            if has_tool and has_tool not in offered:
+                continue
+            if not_has_tool and not_has_tool in offered:
                 continue
             if any_msg_needle:
                 all_txt = " ".join(_content_to_text(m.get("content", "")) for m in messages)
@@ -363,7 +374,7 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             model = str(body.get("model") or "gpt-4o-mock")
             self._record(path, body, system, prompt)
 
-            step = _match_rule(system, prompt, messages, after_idx, tool_results)
+            step = _match_rule(system, prompt, messages, after_idx, tool_results, tool_names)
             if step is not None:
                 if step.get("delay_s"):
                     time.sleep(float(step["delay_s"]))

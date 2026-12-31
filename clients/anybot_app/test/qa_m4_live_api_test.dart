@@ -204,7 +204,7 @@ void main() {
         coordinatorBotId: betaId,
         maxBotTurns: 3,
       );
-      expect(updated.routingMode, 'coordinator');
+      expect(updated.routingMode, 'leader');
       expect(updated.coordinatorBotId, betaId);
       expect(updated.maxBotTurns, 3);
     }, skip: shouldSkip);
