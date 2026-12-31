@@ -494,7 +494,7 @@ def test_04_approvals_prevalidation_revalidation_stop_and_audit(stack: dict[str,
     })
     st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "SELF_ATTACK"})
     assert st == 200
-    assert not any(e["event"] == "approval_required" for e in evs), "Pre-validation should NOT request approval"
+    assert not any(e["event"] == "tool_approval_required" for e in evs), "Pre-validation should NOT request approval"
     assert "default" in _tokens_text(evs).lower()
 
     # B) Under safe_reads_auto: create_bot waits for approval; Approve creates bot, emits workspace_changed, writes audit
@@ -597,7 +597,7 @@ def test_04_approvals_prevalidation_revalidation_stop_and_audit(stack: dict[str,
         ],
     })
     st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "AUTO_UPDATE"})
-    assert st == 200 and not any(e["event"] == "approval_required" for e in evs)
+    assert st == 200 and not any(e["event"] == "tool_approval_required" for e in evs)
 
     # Attaching MCP server under auto_all MUST require approval
     _mock_reset()
@@ -631,7 +631,7 @@ def test_04_approvals_prevalidation_revalidation_stop_and_audit(stack: dict[str,
         ],
     })
     st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "DETACH_MCP"})
-    assert st == 200 and not any(e["event"] == "approval_required" for e in evs)
+    assert st == 200 and not any(e["event"] == "tool_approval_required" for e in evs)
 
     # Granting shell=true under auto_all MUST require approval
     _mock_reset()
@@ -746,7 +746,7 @@ def test_05_create_bot_per_run_cap_shared_counter(stack: dict[str, Any]) -> None
     for i in range(1, 6):
         assert f"CapBot{i}" in bots, f"CapBot{i} should have been created"
     assert "CapBot6" not in bots, "CapBot6 exceeded DEFAULT_BOT_MAX_CREATES_PER_RUN=5!"
-    assert "limit" in txt.lower() or "cap" in txt.lower() or "maximum" in txt.lower() or "5" in txt, txt
+    assert "max_creates_per_run_exceeded" in txt, txt
 
     # Cleanup
     for i in range(1, 6):
@@ -761,6 +761,7 @@ def test_06_group_and_workflow_tools_plus_rest_contract(stack: dict[str, Any]) -
     c.patch(f"/api/v1/bots/{admin_def['id']}", headers=ah, json={"execution_policy": "auto_all"})
     def_conv = c.post("/api/v1/conversations", headers=ah, json={"bot_id": admin_def["id"]}).json()
 
+    sq = f"Alpha Squad {uuid.uuid4().hex[:6]}"
     m1 = mk(ah, "TeamBot1")
     m2 = mk(ah, "TeamBot2")
     m3 = mk(ah, "TeamBot3")
@@ -783,13 +784,13 @@ def test_06_group_and_workflow_tools_plus_rest_contract(stack: dict[str, Any]) -
         "system_match": "SYS_DEFAULT_ADMIN",
         "match": "BUILD_TEAM",
         "steps": [
-            {"tool_calls": [{"id": "g1", "name": "create_group", "arguments": {"title": "Alpha Squad", "members": [m1["id"], m2["id"]], "leader": m2["id"], "instructions": "Work smart"}}]},
+            {"tool_calls": [{"id": "g1", "name": "create_group", "arguments": {"title": sq, "members": [m1["id"], m2["id"]], "leader": m2["id"], "instructions": "Work smart"}}]},
             {"tool_calls": [
-                {"id": "g2", "name": "update_group", "arguments": {"group": "Alpha Squad", "title": "Alpha Squad v2"}},
-                {"id": "g3", "name": "add_group_member", "arguments": {"group": "Alpha Squad v2", "bot": m3["id"]}},
-                {"id": "g4", "name": "set_group_leader", "arguments": {"group": "Alpha Squad v2", "bot": m1["id"]}},
+                {"id": "g2", "name": "update_group", "arguments": {"group": sq, "title": f"{sq} v2"}},
+                {"id": "g3", "name": "add_group_member", "arguments": {"group": f"{sq} v2", "bot": m3["id"]}},
+                {"id": "g4", "name": "set_group_leader", "arguments": {"group": f"{sq} v2", "bot": m1["id"]}},
                 {"id": "g5", "name": "create_workflow", "arguments": {
-                    "group": "Alpha Squad v2",
+                    "group": f"{sq} v2",
                     "name": "Ship Flow",
                     "description": "Default shipping flow",
                     "rules": "Be concise",
@@ -807,7 +808,7 @@ def test_06_group_and_workflow_tools_plus_rest_contract(stack: dict[str, Any]) -
     assert any(w.get("entity") == "workflow" and w.get("action") == "created" for w in ws_evs), ws_evs
 
     rooms = c.get("/api/v1/rooms", headers=ah).json()
-    squad = next(r for r in rooms if r["title"] == "Alpha Squad v2")
+    squad = next(r for r in rooms if r["title"] == f"{sq} v2")
     assert squad["routing_mode"] == "leader"
     assert squad["leader_bot_id"] == m1["id"] and squad["coordinator_bot_id"] == m1["id"]
     wfs = c.get(f"/api/v1/rooms/{squad['id']}/workflows", headers=ah).json()
@@ -1179,7 +1180,456 @@ def test_09_routine_privilege_exclusion_and_approve_every_policy(stack: dict[str
         ],
     })
     st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "AE_READ"})
-    assert st == 200 and not any(e["event"] == "approval_required" for e in evs)
+    assert st == 200 and not any(e["event"] == "tool_approval_required" for e in evs)
 
     # Restore safe_reads_auto
     c.patch(f"/api/v1/bots/{admin_def['id']}", headers=ah, json={"execution_policy": "safe_reads_auto"})
+
+
+def _tool_results(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Parse the {{TOOL_RESULTS}} JSON echoed by the mock's final text."""
+    txt = _tokens_text(events)
+    if "TOOL_RESULTS=" in txt:
+        txt = txt.split("TOOL_RESULTS=", 1)[1]
+    return json.loads(txt)
+
+
+def _codes(results: list[dict[str, Any]]) -> list[str | None]:
+    out: list[str | None] = []
+    for r in results:
+        try:
+            body = json.loads(r["content"])
+        except (json.JSONDecodeError, TypeError, KeyError):
+            out.append(None)
+            continue
+        out.append(body.get("code") if isinstance(body, dict) else None)
+    return out
+
+
+def _run_with_approvals(
+    ah: dict[str, str],
+    conv_id: str,
+    content: str,
+    *,
+    max_approvals: int = 12,
+    timeout: float = 90.0,
+) -> tuple[tuple[int, list[dict[str, Any]], str], list[dict[str, Any]]]:
+    """Send a message and approve every management approval that appears until the stream ends."""
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        with httpx.Client(base_url=BASE_URL, timeout=timeout) as sc:
+            box["res"] = _stream_post(sc, f"{API}/conversations/{conv_id}/messages", ah, {"content": content}, timeout=timeout)
+
+    t = threading.Thread(target=run)
+    t.start()
+    approved: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    deadline = time.time() + timeout
+    with httpx.Client(base_url=BASE_URL, timeout=30.0) as c:
+        while t.is_alive() and time.time() < deadline and len(approved) < max_approvals:
+            r = c.get(f"{API}/approvals", headers=ah, params={"status": "pending"})
+            if r.status_code == 200:
+                for item in r.json():
+                    if item.get("conversation_id") == conv_id and item["id"] not in seen:
+                        seen.add(item["id"])
+                        ar = c.post(f"{API}/approvals/{item['id']}/approve", headers=ah)
+                        approved.append({"approval": item, "status": ar.status_code})
+            time.sleep(0.15)
+    t.join(timeout=timeout)
+    assert not t.is_alive(), "stream did not finish"
+    return box["res"], approved
+
+
+def test_10_group_workflow_tools_inspect_remove_update_skip_and_error_codes(stack: dict[str, Any]) -> None:
+    """AC-14.2, AC-14.6, AC-14.8, AC-14.9, §17.6 #5: inspect_group, remove_group_member, update_workflow, skip_workflow, membership error codes."""
+    _mock_reset()
+    c, ah, bh, mk = stack["client"], stack["admin_h"], stack["userb_h"], stack["mk_bot"]
+    admin_def = stack["admin_def"]
+    c.patch(f"/api/v1/bots/{admin_def['id']}", headers=ah, json={"execution_policy": "auto_all"})
+    def_conv = c.post("/api/v1/conversations", headers=ah, json={"bot_id": admin_def["id"]}).json()
+    tag = uuid.uuid4().hex[:6]
+
+    a = mk(ah, f"GrpA{tag}")
+    b = mk(ah, f"GrpB{tag}")
+    d = mk(ah, f"GrpD{tag}")
+    outsider = mk(ah, f"GrpOut{tag}")
+    room = c.post("/api/v1/rooms", headers=ah, json={"title": f"GrpRoom{tag}", "bot_ids": [a["id"], b["id"], d["id"]], "leader_bot_id": a["id"]}).json()
+    rid = room["id"]
+    wf = c.post(
+        f"/api/v1/rooms/{rid}/workflows",
+        headers=ah,
+        json={"name": f"WfOrig{tag}", "is_default": True, "steps": [{"title": "S0", "bot_ids": [b["id"]], "mode": "sequential"}]},
+    ).json()
+
+    # User B group for cross-user check
+    b1 = mk(bh, f"BOne{tag}")
+    b2 = mk(bh, f"BTwo{tag}")
+    broom = c.post("/api/v1/rooms", headers=bh, json={"title": f"BRoom{tag}", "bot_ids": [b1["id"], b2["id"]]}).json()
+
+    # A) inspect_group (read, no approval) shows members, leader and workflows; cross-user -> not_found
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_ADMIN",
+        "match": "INSPECT_GRP",
+        "steps": [
+            {"tool_calls": [
+                {"id": "ig1", "name": "inspect_group", "arguments": {"group": f"grproom{tag}"}},
+                {"id": "ig2", "name": "inspect_group", "arguments": {"group": broom["id"]}},
+                {"id": "ig3", "name": "list_workflows", "arguments": {"group": rid}},
+            ]},
+            {"text": "IG={{TOOL_RESULTS}}"},
+        ],
+    })
+    st, evs, raw = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "INSPECT_GRP"})
+    assert st == 200
+    assert not any(e["event"] == "tool_approval_required" for e in evs)
+    res = _tool_results([{"event": "token", "data": {"delta": _tokens_text(evs).split("IG=", 1)[1]}}])
+    ig = res[0]["content"]
+    for needle in (a["name"], b["name"], d["name"], f"WfOrig{tag}"):
+        assert needle in ig, (needle, ig)
+    assert "leader" in ig.lower(), ig
+    assert _codes(res)[1] == "not_found", res[1]
+    assert f"BRoom{tag}" not in ig
+    assert PROVIDER_SECRET not in raw
+
+    # B) §17.6 #5 membership error codes
+    _mock_reset()
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_ADMIN",
+        "match": "MEMBER_ERRORS",
+        "steps": [
+            {"tool_calls": [
+                {"id": "me1", "name": "add_group_member", "arguments": {"group": rid, "bot": b["id"]}},
+                {"id": "me2", "name": "remove_group_member", "arguments": {"group": rid, "bot": outsider["id"]}},
+                {"id": "me3", "name": "add_group_member", "arguments": {"group": rid, "bot": outsider["id"]}},
+                {"id": "me4", "name": "remove_group_member", "arguments": {"group": rid, "bot": d["id"]}},
+                {"id": "me5", "name": "remove_group_member", "arguments": {"group": rid, "bot": b["id"]}},
+            ]},
+            {"text": "ME={{TOOL_RESULTS}}"},
+        ],
+    })
+    st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "MEMBER_ERRORS"})
+    assert st == 200
+    res = _tool_results([{"event": "token", "data": {"delta": _tokens_text(evs).split("ME=", 1)[1]}}])
+    codes = _codes(res)
+    assert codes[0] == "already_participant", res
+    assert codes[1] == "not_found", res
+    assert codes[2] is None, res  # outsider added -> 4 members
+    assert codes[3] is None, res  # d removed -> 3 members
+    assert codes[4] is None, res  # b removed -> 2 members
+    after = c.get(f"/api/v1/rooms/{rid}", headers=ah).json()
+    assert {p["bot_id"] for p in after["participants"]} == {a["id"], outsider["id"]}, after
+
+    # min_participants_required when removing from a 2-member group
+    _mock_reset()
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_ADMIN",
+        "match": "MIN_PARTS",
+        "steps": [
+            {"tool_calls": [{"id": "mp1", "name": "remove_group_member", "arguments": {"group": rid, "bot": outsider["id"]}}]},
+            {"text": "MP={{TOOL_RESULTS}}"},
+        ],
+    })
+    st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "MIN_PARTS"})
+    assert st == 200
+    res = _tool_results([{"event": "token", "data": {"delta": _tokens_text(evs).split("MP=", 1)[1]}}])
+    assert _codes(res) == ["min_participants_required"], res
+    assert len(c.get(f"/api/v1/rooms/{rid}", headers=ah).json()["participants"]) == 2
+
+    # max_participants_exceeded: fill to 10 then add an 11th
+    fillers = [mk(ah, f"Fill{tag}_{i}") for i in range(8)]
+    for f in fillers:
+        assert c.post(f"/api/v1/rooms/{rid}/participants", headers=ah, json={"bot_id": f["id"]}).status_code == 200
+    assert len(c.get(f"/api/v1/rooms/{rid}", headers=ah).json()["participants"]) == 10
+    eleventh = mk(ah, f"Eleventh{tag}")
+    _mock_reset()
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_ADMIN",
+        "match": "MAX_PARTS",
+        "steps": [
+            {"tool_calls": [{"id": "xp1", "name": "add_group_member", "arguments": {"group": rid, "bot": eleventh["id"]}}]},
+            {"text": "XP={{TOOL_RESULTS}}"},
+        ],
+    })
+    st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "MAX_PARTS"})
+    assert st == 200
+    res = _tool_results([{"event": "token", "data": {"delta": _tokens_text(evs).split("XP=", 1)[1]}}])
+    assert _codes(res) == ["max_participants_exceeded"], res
+    assert len(c.get(f"/api/v1/rooms/{rid}", headers=ah).json()["participants"]) == 10
+
+    # C) update_workflow tool: edit name/rules/steps; invalid step (non-member) rejected; audited
+    _mock_reset()
+    audit_before = len(c.get("/api/v1/management-audit?limit=200", headers=ah).json())
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_ADMIN",
+        "match": "UPD_WF",
+        "steps": [
+            {"tool_calls": [
+                {"id": "uw1", "name": "update_workflow", "arguments": {
+                    "workflow": wf["id"],
+                    "name": f"WfEdited{tag}",
+                    "rules": "Edited rules",
+                    "steps": [
+                        {"title": "E0", "bot_ids": [a["id"]], "instructions": "first", "mode": "sequential"},
+                        {"title": "E1", "bot_ids": [a["id"], outsider["id"]], "instructions": "second", "mode": "parallel"},
+                    ],
+                }},
+                {"id": "uw2", "name": "update_workflow", "arguments": {
+                    "workflow": wf["id"],
+                    "steps": [{"title": "Bad", "bot_ids": [b["id"]], "mode": "sequential"}],
+                }},
+            ]},
+            {"text": "UW={{TOOL_RESULTS}}"},
+        ],
+    })
+    st, evs, _ = _stream_post(c, f"{API}/conversations/{def_conv['id']}/messages", ah, {"content": "UPD_WF"})
+    assert st == 200
+    res = _tool_results([{"event": "token", "data": {"delta": _tokens_text(evs).split("UW=", 1)[1]}}])
+    got = c.get(f"/api/v1/workflows/{wf['id']}", headers=ah).json()
+    assert got["name"] == f"WfEdited{tag}" and got["rules"] == "Edited rules", got
+    assert [s["title"] for s in got["steps"]] == ["E0", "E1"] and got["steps"][1]["mode"] == "parallel", got
+    assert _codes(res)[1] is not None, res  # b was removed from the room -> rejected
+    audit_after = c.get("/api/v1/management-audit?limit=200", headers=ah).json()
+    upd_rows = [r for r in audit_after if r["action"] == "update_workflow" and r["target_id"] == wf["id"]]
+    assert len(upd_rows) == 1, upd_rows
+    assert upd_rows[0]["before"] and upd_rows[0]["after"], upd_rows
+    assert any(e["event"] == "workspace_changed" and e["data"].get("entity") == "workflow" and e["data"].get("action") == "updated" for e in evs)
+    assert len(audit_after) == audit_before + 1
+
+    # D) skip_workflow: default workflow exists, leader calls skip_workflow -> no workflow runs, plan becomes final answer
+    lead = mk(ah, f"SkipLead{tag}", system_prompt=f"SYS_SKIP_LEAD_{tag}")
+    mem = mk(ah, f"SkipMem{tag}", system_prompt=f"SYS_SKIP_MEM_{tag}")
+    sroom = c.post("/api/v1/rooms", headers=ah, json={"title": f"SkipRoom{tag}", "bot_ids": [lead["id"], mem["id"]], "leader_bot_id": lead["id"]}).json()
+    sid = sroom["id"]
+    assert c.post(
+        f"/api/v1/rooms/{sid}/workflows",
+        headers=ah,
+        json={"name": f"SkipDefault{tag}", "is_default": True, "steps": [{"title": "Only", "bot_ids": [mem["id"]], "mode": "sequential"}]},
+    ).status_code == 201
+    _mock_reset()
+    _mock_rule({
+        "system_match": f"SYS_SKIP_LEAD_{tag}",
+        "has_tool": "skip_workflow",
+        "steps": [
+            {"tool_calls": [{"id": "sk1", "name": "skip_workflow", "arguments": {}}]},
+            {"text": "SKIP_PLAN_DIRECT_ANSWER"},
+        ],
+    })
+    _mock_rule({"system_match": f"SYS_SKIP_MEM_{tag}", "steps": [{"text": "MEMBER_SHOULD_NOT_RUN"}]})
+    _mock_rule({"system_match": f"SYS_SKIP_LEAD_{tag}", "not_has_tool": "skip_workflow", "steps": [{"text": "FINAL_SHOULD_NOT_RUN"}]})
+    st, evs, _ = _stream_post(c, f"{API}/rooms/{sid}/messages", ah, {"content": "Just answer directly"})
+    assert st == 200
+    names = [e["event"] for e in evs]
+    assert "workflow_start" not in names, names
+    assert [e["data"]["bot_name"] for e in evs if e["event"] == "turn_start"] == [lead["name"]], names
+    txt = _tokens_text(evs)
+    assert "SKIP_PLAN_DIRECT_ANSWER" in txt and "MEMBER_SHOULD_NOT_RUN" not in txt and "FINAL_SHOULD_NOT_RUN" not in txt, txt
+    tru = [e["data"] for e in evs if e["event"] == "team_role_update"]
+    assert tru and tru[-1]["team_role"] == "final_answer", tru
+    msgs = c.get(f"/api/v1/rooms/{sid}/messages", headers=ah).json()
+    msgs = msgs if isinstance(msgs, list) else msgs.get("items", msgs.get("messages"))
+    assert [m["team_role"] for m in msgs if m["role"] == "assistant"] == ["final_answer"], msgs
+
+    # Control: without skip, the same default workflow runs
+    _mock_reset()
+    _mock_rule({"system_match": f"SYS_SKIP_LEAD_{tag}", "has_tool": "skip_workflow", "steps": [{"text": "PLAN_NO_SKIP"}]})
+    _mock_rule({"system_match": f"SYS_SKIP_MEM_{tag}", "steps": [{"text": "MEMBER_RAN"}]})
+    _mock_rule({"system_match": f"SYS_SKIP_LEAD_{tag}", "not_has_tool": "skip_workflow", "steps": [{"text": "FINAL_RAN"}]})
+    st, evs, _ = _stream_post(c, f"{API}/rooms/{sid}/messages", ah, {"content": "Use the workflow"})
+    assert st == 200 and any(e["event"] == "workflow_start" for e in evs)
+    assert "MEMBER_RAN" in _tokens_text(evs) and "FINAL_RAN" in _tokens_text(evs)
+
+
+def test_11_per_message_cap_shared_across_approval_continuations(stack: dict[str, Any]) -> None:
+    """AC-14.4, §17.6 #2, #13: under safe_reads_auto the per-message create counter survives approval continuations; 6th create fails pre-validation with no approval card."""
+    _mock_reset()
+    c, ah = stack["client"], stack["admin_h"]
+    admin_def = stack["admin_def"]
+    assert c.patch(f"/api/v1/bots/{admin_def['id']}", headers=ah, json={"execution_policy": "safe_reads_auto"}).status_code == 200
+    def_conv = c.post("/api/v1/conversations", headers=ah, json={"bot_id": admin_def["id"]}).json()
+    tag = uuid.uuid4().hex[:6]
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_ADMIN",
+        "match": "APPROVE_SIX",
+        "steps": [
+            {"tool_calls": [{"id": f"ac{i}", "name": "create_bot", "arguments": {"name": f"ApprCap{tag}_{i}", "system_prompt": "SYS_AC"}}]}
+            for i in range(1, 7)
+        ] + [{"text": "AC_RES={{TOOL_RESULTS}}"}],
+    })
+    (st, evs, _), approved = _run_with_approvals(ah, def_conv["id"], "APPROVE_SIX")
+    assert st == 200
+    bots = {b["name"] for b in c.get("/api/v1/bots", headers=ah).json()}
+    created = [i for i in range(1, 7) if f"ApprCap{tag}_{i}" in bots]
+    approval_cards = [e for e in evs if e["event"] == "tool_approval_required"]
+    txt = _tokens_text(evs)
+    print(f"approved={len(approved)} created={created} approval_required_events={len(approval_cards)}")
+    assert created == [1, 2, 3, 4, 5], created
+    assert len(approved) == 5, f"expected 5 approvals, got {len(approved)}"
+    assert len(approval_cards) == 5, f"6th create must not raise an approval card: {len(approval_cards)}"
+    assert "max_creates_per_run_exceeded" in txt, txt
+    for b in c.get("/api/v1/bots", headers=ah).json():
+        if b["name"].startswith(f"ApprCap{tag}_"):
+            c.delete(f"/api/v1/bots/{b['id']}", headers=ah)
+    c.patch(f"/api/v1/bots/{admin_def['id']}", headers=ah, json={"execution_policy": "safe_reads_auto"})
+
+
+CAP_LIMIT = os.environ.get("QA_EXPECT_MAX_BOTS")
+
+
+@pytest.mark.skipif(not CAP_LIMIT, reason="needs backend restarted with lowered DEFAULT_BOT_MAX_BOTS")
+def test_12_per_user_cap_and_concurrent_lock_on_postgres(stack: dict[str, Any]) -> None:
+    """AC-14.4, §17.6 #4, #12: DEFAULT_BOT_MAX_BOTS enforced live on PostgreSQL, concurrent runs cannot exceed it, manual creation uncapped."""
+    limit = int(CAP_LIMIT or "0")
+    c, bh, mk = stack["client"], stack["userb_h"], stack["mk_bot"]
+    bdef = stack["userb_def"]
+    assert c.patch(f"/api/v1/bots/{bdef['id']}", headers=bh, json={"execution_policy": "auto_all"}).status_code == 200
+    tag = uuid.uuid4().hex[:6]
+
+    def tool_created_alive() -> int:
+        rows = c.get("/api/v1/management-audit?limit=200", headers=bh).json()
+        alive = {b["id"] for b in c.get("/api/v1/bots", headers=bh).json()}
+        return len({r["target_id"] for r in rows if r["action"] == "create_bot" and r["target_id"] in alive})
+
+    def conv() -> str:
+        return c.post("/api/v1/conversations", headers=bh, json={"bot_id": bdef["id"]}).json()["id"]
+
+    def create_calls(prefix: str, n: int) -> list[dict[str, Any]]:
+        return [
+            {"id": f"{prefix}{i}", "name": "create_bot", "arguments": {"name": f"{prefix}{tag}_{i}", "system_prompt": "SYS_CAP"}}
+            for i in range(n)
+        ]
+
+    base = tool_created_alive()
+    assert base < limit, f"precondition: {base} tool-created bots already >= cap {limit}"
+
+    # A) Fill up to the cap sequentially
+    need = limit - base
+    _mock_reset()
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_USERB",
+        "match": "FILL_CAP",
+        "steps": [{"tool_calls": create_calls("Fill", need)}, {"text": "FILL={{TOOL_RESULTS}}"}],
+    })
+    cv = conv()
+    st, evs, _ = _stream_post(c, f"{API}/conversations/{cv}/messages", bh, {"content": "FILL_CAP"})
+    assert st == 200
+    assert tool_created_alive() == limit, tool_created_alive()
+
+    # B) One more create is rejected with the cap error code, no approval, nothing created
+    _mock_reset()
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_USERB",
+        "match": "OVER_CAP",
+        "steps": [{"tool_calls": create_calls("Over", 1)}, {"text": "OVER={{TOOL_RESULTS}}"}],
+    })
+    st, evs, _ = _stream_post(c, f"{API}/conversations/{cv}/messages", bh, {"content": "OVER_CAP"})
+    assert st == 200
+    assert "max_default_bot_bots_exceeded" in _tokens_text(evs), _tokens_text(evs)
+    assert tool_created_alive() == limit
+
+    # C) Manual creation by the user is uncapped (§17.6 #4)
+    manual = [mk(bh, f"Manual{tag}_{i}") for i in range(3)]
+    assert all(m["is_default"] is False for m in manual)
+    assert tool_created_alive() == limit
+
+    # D) Delete one tool-created bot -> count drops -> creation succeeds again
+    fill_bot = next(b for b in c.get("/api/v1/bots", headers=bh).json() if b["name"] == f"Fill{tag}_0")
+    assert c.delete(f"/api/v1/bots/{fill_bot['id']}", headers=bh).status_code == 204
+    assert tool_created_alive() == limit - 1
+
+    # E) Two concurrent user messages each try to create one bot with only one slot left (§17.6 #12)
+    cv1, cv2 = conv(), conv()
+    _mock_reset()
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_USERB",
+        "match": "RACE_A",
+        "steps": [{"tool_calls": [{"id": "ra", "name": "create_bot", "arguments": {"name": f"RaceA{tag}", "system_prompt": "SYS_R"}}]}, {"text": "RA={{TOOL_RESULTS}}"}],
+    })
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_USERB",
+        "match": "RACE_B",
+        "steps": [{"tool_calls": [{"id": "rb", "name": "create_bot", "arguments": {"name": f"RaceB{tag}", "system_prompt": "SYS_R"}}]}, {"text": "RB={{TOOL_RESULTS}}"}],
+    })
+    out: dict[str, Any] = {}
+
+    def go(key: str, cid: str, content: str) -> None:
+        with httpx.Client(base_url=BASE_URL, timeout=60.0) as sc:
+            out[key] = _stream_post(sc, f"{API}/conversations/{cid}/messages", bh, {"content": content}, timeout=60.0)
+
+    ts = [threading.Thread(target=go, args=("a", cv1, "RACE_A")), threading.Thread(target=go, args=("b", cv2, "RACE_B"))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=70.0)
+    texts = [_tokens_text(out[k][1]) for k in ("a", "b")]
+    names = {b["name"] for b in c.get("/api/v1/bots", headers=bh).json()}
+    winners = [n for n in (f"RaceA{tag}", f"RaceB{tag}") if n in names]
+    print(f"concurrent winners={winners} tool_created_alive={tool_created_alive()} errors={[('max_default_bot_bots_exceeded' in t) for t in texts]}")
+    assert len(winners) == 1, winners
+    assert sum("max_default_bot_bots_exceeded" in t for t in texts) == 1, texts
+    assert tool_created_alive() == limit, tool_created_alive()
+
+
+def test_13_default_delete_modes_cross_user_leader_member_privilege_and_sse_ids(stack: dict[str, Any]) -> None:
+    """UT-DEF-02, IT-SEC-04, IT-PRV-05, IT-SSE-02 / REG-M4-05."""
+    _mock_reset()
+    c, ah, bh, mk = stack["client"], stack["admin_h"], stack["userb_h"], stack["mk_bot"]
+    admin_def = stack["admin_def"]
+    tag = uuid.uuid4().hex[:6]
+
+    # UT-DEF-02: both conversation modes are refused with 409 default_bot_undeletable
+    convs_before = c.get("/api/v1/conversations", headers=ah).json()
+    for mode in ("archive", "delete"):
+        r = c.delete(f"/api/v1/bots/{admin_def['id']}?conversations={mode}", headers=ah)
+        assert r.status_code == 409 and "default_bot_undeletable" in r.text, (mode, r.status_code, r.text)
+    assert any(b["id"] == admin_def["id"] and b["is_default"] for b in c.get("/api/v1/bots", headers=ah).json())
+    assert len(c.get("/api/v1/conversations", headers=ah).json()) == len(convs_before)
+
+    # IT-SEC-04: leader_bot_id pointing at another user's bot is rejected and leader unchanged
+    a1 = mk(ah, f"SecA{tag}")
+    a2 = mk(ah, f"SecB{tag}")
+    bbot = mk(bh, f"SecOther{tag}")
+    room = c.post("/api/v1/rooms", headers=ah, json={"title": f"SecRoom{tag}", "bot_ids": [a1["id"], a2["id"]], "leader_bot_id": a1["id"]}).json()
+    pr = c.patch(f"/api/v1/rooms/{room['id']}", headers=ah, json={"leader_bot_id": bbot["id"]})
+    assert pr.status_code in (400, 404, 422), (pr.status_code, pr.text)
+    assert c.get(f"/api/v1/rooms/{room['id']}", headers=ah).json()["leader_bot_id"] == a1["id"]
+    cr = c.post("/api/v1/rooms", headers=ah, json={"title": f"SecRoom2{tag}", "bot_ids": [a1["id"], a2["id"]], "leader_bot_id": bbot["id"]})
+    assert cr.status_code in (400, 404, 422), (cr.status_code, cr.text)
+
+    # IT-PRV-05: default bot as a workflow member step gets no management tools
+    lead = mk(ah, f"MemLead{tag}", system_prompt=f"SYS_MEMLEAD_{tag}")
+    mroom = c.post("/api/v1/rooms", headers=ah, json={"title": f"MemRoom{tag}", "bot_ids": [lead["id"], admin_def["id"]], "leader_bot_id": lead["id"]}).json()
+    assert c.post(
+        f"/api/v1/rooms/{mroom['id']}/workflows",
+        headers=ah,
+        json={"name": f"MemWf{tag}", "is_default": True, "steps": [{"title": "Def", "bot_ids": [admin_def["id"]], "mode": "sequential"}]},
+    ).status_code == 201
+    _mock_rule({"system_match": f"SYS_MEMLEAD_{tag}", "has_tool": "run_workflow", "steps": [{"text": "MEM_PLAN"}]})
+    _mock_rule({"system_match": f"SYS_MEMLEAD_{tag}", "not_has_tool": "run_workflow", "steps": [{"text": "MEM_FINAL"}]})
+    _mock_rule({
+        "system_match": "SYS_DEFAULT_ADMIN",
+        "steps": [
+            {"tool_calls": [{"id": "mc1", "name": "create_bot", "arguments": {"name": f"MemberCreated{tag}", "system_prompt": "x"}}]},
+            {"text": "DEF_MEMBER_TOOLS={{TOOLS}} RES={{TOOL_RESULTS}}"},
+        ],
+    })
+    st, evs, _ = _stream_post(c, f"{API}/rooms/{mroom['id']}/messages", ah, {"content": "MEMBER_PRIV"})
+    assert st == 200
+    reqs = _mock_requests()
+    member_reqs = [q for q in reqs if "SYS_DEFAULT_ADMIN" in q.get("system_preview", "")]
+    assert member_reqs, "default bot member step never ran"
+    offered = set(member_reqs[0]["tools"])
+    assert offered.isdisjoint(MGMT_TOOL_NAMES), offered & MGMT_TOOL_NAMES
+    assert not any(b["name"] == f"MemberCreated{tag}" for b in c.get("/api/v1/bots", headers=ah).json())
+
+    # IT-SSE-02 / REG-M4-05: every team-run message_start carries the persisted user message id
+    starts = [e["data"] for e in evs if e["event"] == "message_start"]
+    body = c.get(f"/api/v1/rooms/{mroom['id']}/messages", headers=ah).json()
+    msgs = body if isinstance(body, list) else body.get("items", body.get("messages"))
+    user_ids = {m["id"] for m in msgs if m["role"] == "user" and m["content"] == "MEMBER_PRIV"}
+    assistant_ids = {m["id"] for m in msgs if m["role"] == "assistant"}
+    assert len(starts) >= 3, [e["event"] for e in evs]
+    for ms in starts:
+        assert ms.get("user_message_id") in user_ids, ms
+        assert ms["user_message_id"] != ms["message_id"], ms
+        assert ms["message_id"] in assistant_ids, ms
