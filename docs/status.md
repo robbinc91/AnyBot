@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Milestone 5 COMPLETE (QA PASS), awaiting user approval to push. Milestone 4 `v0.4.0-m4` pushed to GitHub.
+**Current Phase:** Milestone 5 COMPLETE (QA PASS), pushed to GitHub as `v0.5.0-m5`.
 **Last Updated:** 2026-12-26
 
 ## Completed
