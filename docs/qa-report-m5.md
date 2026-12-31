@@ -6,7 +6,7 @@
 **Tested Baseline:** `main` @ `50ca3f1` ("Only offer workflow resume when available; start M5 QA Phase 2")
 **QA Branch:** `qa/m5-test-suite` (isolated worktree `/workspace/projects/anybot-wt-m5-qa`)
 **Date:** Sunday, Dec 27, 2026 (America/Havana, UTC-4)
-**Verdict:** **PASS** (0 blocking bugs; all 15 acceptance criteria `AC-14.1`–`AC-14.15` and all 19 edge-case rulings in `docs/architecture.md` §17.6 verified)
+**Verdict:** **PASS** (0 blocking bugs; all 15 acceptance criteria `AC-14.1`–`AC-14.15` and all 19 edge-case rulings in `docs/architecture.md` §17.6 verified). Gap-closing re-check on Thursday, Dec 31, 2026 (America/Havana, UTC-4) confirms **PASS** under §11.3; see §6.
 
 ---
 
@@ -107,3 +107,46 @@ None. Zero blocking or product defects were identified at `50ca3f1`.
 2. **Android device & Windows host unavailable (environment limitation, accepted fallback):** As in M3 and M4, the Linux box has no Android emulator (KVM) or Windows desktop host. Android packaging was verified via `make build-android-apk` + `aapt` + `apksigner`, Windows/desktop responsive UI via Flutter widget tests (`>=840dp` and `<840dp`), and live client-server contract via `flutter test test/qa_m5_live_api_test.dart`.
 3. **Mock LLM harness compatibility for legacy `test_m1_live.py` / `test_m2_live.py`:** `qa/docker-compose.m5.yml` uses `qa/mock_llm/m4_server.py` (returns HTTP `200` on `/_qa/rules`) and `AUTH_RATE_LIMIT_ATTEMPTS=200`, whereas legacy `test_m1_live.py`/`test_m2_live.py` expect `qa/mock_llm/server.py` (`201`) and `AUTH_RATE_LIMIT_ATTEMPTS=10`. M1/M2/M3 live regression was verified end-to-end via `test/qa_m3_live_api_test.dart` (10/10) plus the full 134-test backend pytest suite.
 4. **`DEFAULT_BOT_MAX_BOTS` (50) concurrent lock coverage:** Verified at L1 in `test_m5_teams_workflows.py::test_bot_creation_caps_shared_counter_and_concurrent_lock`; L2 live testing directly exercised `DEFAULT_BOT_MAX_CREATES_PER_RUN` (5) across multiple turns of one user message.
+
+
+---
+
+## 6. Gap-Closing Re-check (Thursday, Dec 31, 2026, America/Havana, UTC-4)
+
+The Phase 2 observations in §5.3 and §5.4 left P0 regression items and the live per-user cap unexecuted on a compatible stack. This re-check closes those gaps. No application source was changed.
+
+### 6.1 Added coverage
+
+- `qa/api/test_m5_live.py` tests 10–13:
+  - `test_10_group_workflow_tools_inspect_remove_update_skip_and_error_codes` — `inspect_group`, `remove_group_member`, `update_workflow`, `skip_workflow`, and membership error codes (`already_participant`, `not_found`, `min_participants_required`, `max_participants_exceeded`) (§17.6 #5).
+  - `test_11_per_message_cap_shared_across_approval_continuations` — the per-user-message create counter continues across approval resumptions (§17.6 #13).
+  - `test_12_per_user_cap_and_concurrent_lock_on_postgres` — live `DEFAULT_BOT_MAX_BOTS` and the concurrent per-user lock (§17.6 #4, #12). Skipped unless `QA_EXPECT_MAX_BOTS` is set, because it needs `DEFAULT_BOT_MAX_BOTS` lowered and `DEFAULT_BOT_MAX_CREATES_PER_RUN` raised above that cap.
+  - `test_13_default_delete_modes_cross_user_leader_member_privilege_and_sse_ids` — default-bot `DELETE` is `409 default_bot_undeletable` for both conversation modes; cross-user leader access is rejected; the default bot used as a workflow member receives no management tools; room `message_start.user_message_id` differs from `message_id` and matches the persisted user message (REG-M4-05).
+- Negative approval assertions now look for the real SSE event `tool_approval_required` (previously `approval_required`, which could not fail). The per-run cap assertion now requires `max_creates_per_run_exceeded`.
+- `qa/e2e/reg_m4_06_ui.mjs` — PWA opens the upgraded M4 snapshot 1:1 chat, room, and routines page.
+- `clients/anybot_app/test/qa_m5_reg_m4_06_live_test.dart` — Flutter repositories read the same upgraded snapshot.
+
+### 6.2 Results
+
+| Item | Result |
+| :--- | :--- |
+| L2 `qa/api/test_m5_live.py` on fresh `anybot-qa-m5` | **12 passed, 1 skipped** (test_12 skipped without `QA_EXPECT_MAX_BOTS`) |
+| test_12 with `DEFAULT_BOT_MAX_BOTS=6` and `DEFAULT_BOT_MAX_CREATES_PER_RUN=10` | **PASS**. Concurrent creates left 6 tool-created bots alive; one loser returned `max_default_bot_bots_exceeded`. An earlier attempt that filled the cap in one message hit the default per-run create cap of 5; that was a harness setup issue, not a product defect. |
+| REG-M1-01 backend ruff + pytest | **PASS**. `ruff check` and `ruff format --check` clean; **134 passed**. |
+| REG-M1-02 PWA lint, typecheck, test, build | **PASS**. ESLint 0, `tsc` 0, Vitest **83 passed**, production build succeeded. |
+| REG-M1-03 `qa/api/test_m1_live.py` and `qa/e2e/m1_e2e.mjs` on `anybot-qa-m2reg` | **PASS**. Live API **15 passed**; Playwright **18/18 passed**. |
+| REG-M2-01 `qa/api/test_m2_live.py` and `qa/e2e/m2_e2e.mjs` | **PASS**. Live API **11 passed**; Playwright **8/8 passed**. Three console 401s on resource loads; 0 page errors and 0 HTTP 5xx. |
+| REG-M3-01 Flutter analyze and widget tests | **PASS**. `flutter analyze`: no issues. `flutter test --exclude-tags live`: **90 passed**. |
+| REG-M4-04 `alembic downgrade 0003` then `upgrade head` on PostgreSQL 16 | **PASS**. Downgrade exit 0, no constraint-name errors; users, bots, conversations, and messages preserved; re-upgrade to `0005_m5_teams_workflows` succeeded. |
+| Migration catalog UT-MIG-04..07 and UT-DEF-05 | **PASS**. `workflow_max_turns` 0 and 51 rejected, 1 and 50 accepted; invalid `routing_mode` rejected; audit target-type and message team-role checks enforced; second default workflow rejected by `uq_workflows_room_default`; second default bot rejected by `uq_bots_user_default`; deleting a room cascaded its workflows. Upgrade from `0004` preserved user A's default bot, created user B's missing default bot, and migrated both legacy rooms to `leader`. |
+| REG-M4-05 | **PASS** in `test_13` (and previously in M4 live `test_10`). |
+| REG-M4-06 M4 snapshot (`0004`) upgraded to `0005`, then open existing 1:1, room, and routine | **PASS**. API check `REG_M4_06_API_OK`: 1:1 history intact and a new message succeeded; room history intact and a new room reply was `final_answer`; routine run `success`; admin still has exactly one default bot. PWA: 1:1 history, room history, and routine visible; page errors `[]`. Screenshots `reg-m4-06-chat.png`, `reg-m4-06-room.png`, `reg-m4-06-routines.png` inspected: separate 1:1 bubbles, room leader and Final Answer, routine Active / Last: success. Flutter live test **1/1 passed**: snapshot 1:1 messages readable and a new message persisted; room title `M4 snapshot room`, `routing_mode=leader`, leader set, history intact; routine `M4 snapshot routine` listed with runs. |
+| REG-M4-07 response shapes vs M4 (`fbcb181`) | **PASS** (P1). `BotOut` unchanged. `MessageOut` adds `team_role`, `workflow_id`, `workflow_step_index`, `workflow_step_title`. `RoomOut` adds `leader_bot_id`, `workflow_max_turns`, `default_workflow_id`. No removed fields; shared field types unchanged. Live keys on the upgraded snapshot match. |
+
+### 6.3 Observation
+
+After `downgrade 0003` and `upgrade head`, both seeded rooms were `routing_mode=leader` with `coordinator_bot_id` NULL. Downgrading through `0004` drops `conversation_participants`, so the later upgrade has no participant list from which to restore a leader. REG-M4-04 only requires that the downgrade through `0004` succeed without constraint-name errors, and that requirement passed. This is not filed as a bug. The supported upgrade path, `0004` → `0005` on an M4 snapshot, did restore the room leader (REG-M4-06).
+
+### 6.4 Verdict
+
+**PASS** under test plan §11.3. Every P0 item mapped to AC-14.1–AC-14.15 that this re-check executed passed, including the previously unexecuted P0 regression items REG-M1-03, REG-M2-01, REG-M4-04, and REG-M4-06. L5 regression is green. Zero open S1/S2 defects. No new product bugs.

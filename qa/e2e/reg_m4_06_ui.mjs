@@ -1,0 +1,30 @@
+
+import { chromium } from 'playwright-core'
+import { readFileSync } from 'node:fs'
+const s = JSON.parse(readFileSync('/tmp/m4snap_state.json', 'utf8'))
+const BASE = 'http://127.0.0.1:18085'
+const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] })
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+const errs = []
+page.on('pageerror', (e) => errs.push(e.message))
+await page.goto(BASE + '/login', { waitUntil: 'networkidle' })
+await page.locator('input[type="text"], input[type="email"], input[name="login"]').first().fill('qa_m5_admin@example.com')
+await page.locator('input[type="password"]').first().fill('QaM5Admin!Pass2026')
+await page.locator('button[type="submit"]').first().click()
+await page.waitForURL((u) => !u.pathname.includes('/login'), { timeout: 15000 })
+await page.goto(BASE + '/c/' + s.chat, { waitUntil: 'networkidle' })
+await page.getByText('snapshot hello one').first().waitFor({ timeout: 10000 })
+await page.getByText('after upgrade 1:1').first().waitFor({ timeout: 10000 })
+await page.screenshot({ path: '/tmp/anybot-m5-screenshots/reg-m4-06-chat.png' })
+console.log('PWA 1:1 chat history visible')
+await page.goto(BASE + '/rooms/' + s.room, { waitUntil: 'networkidle' })
+await page.getByText('snapshot room hello').first().waitFor({ timeout: 10000 })
+await page.getByText('after upgrade room').first().waitFor({ timeout: 10000 })
+await page.screenshot({ path: '/tmp/anybot-m5-screenshots/reg-m4-06-room.png' })
+console.log('PWA room history visible')
+await page.goto(BASE + '/routines', { waitUntil: 'networkidle' })
+await page.getByText('M4 snapshot routine').first().waitFor({ timeout: 10000 })
+await page.screenshot({ path: '/tmp/anybot-m5-screenshots/reg-m4-06-routines.png' })
+console.log('PWA routine visible')
+console.log('page errors', JSON.stringify(errs))
+await browser.close()
