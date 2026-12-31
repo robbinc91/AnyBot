@@ -1,6 +1,6 @@
 # Project Status — AnyBot
 
-**Current Phase:** Milestone 5 IN PROGRESS (Default Bot, Teams & Workflows). Milestone 4 `v0.4.0-m4` pushed to GitHub.
+**Current Phase:** Milestone 5 COMPLETE (QA PASS), awaiting user approval to push. Milestone 4 `v0.4.0-m4` pushed to GitHub.
 **Last Updated:** 2026-12-26
 
 ## Completed
@@ -79,6 +79,6 @@ Suggested order: T1-DEVOPS-1 first; T1-BE-1 and T1-FE-1 (against the documented 
 | M5-BE-1 | `backend/m5-teams-workflows` | Backend Engineer | Alembic `0005`, default-bot protection and management tools, audit, workflows, leader routing. AC-14.1–14.13, 14.15 | Done (merged) |
 | M5-FE-1 | `frontend/m5-pwa-teams` | Frontend Engineer | PWA default bot, leader, workflows, team timeline. AC-14.14–14.15 | Done (merged) |
 | M5-FE-2 | `frontend/m5-flutter-teams` | Frontend Engineer | Flutter parity. AC-14.14–14.15 | Done (merged) |
-| M5-QA-1 | `qa/m5-test-plan`, `qa/m5-test-suite` | QA Engineer | Test plan and verification. AC-14.1–14.15 | Phase 2 In Progress |
+| M5-QA-1 | `qa/m5-test-plan`, `qa/m5-test-suite` | QA Engineer | Test plan and verification. AC-14.1–14.15 | Done (PASS, `docs/qa-report-m5.md`) |
 
 User update preference for M5: report to the user only when Milestone 5 is done, unless a decision only the user can make blocks the work.
